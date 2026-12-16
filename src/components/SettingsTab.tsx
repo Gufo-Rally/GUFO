@@ -57,6 +57,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import { APP_VERSION } from '../version';
 import { LayoutMiniSchematic, VelocityCockpitLayoutEditor } from './VelocityCockpitLayoutEditor';
 import {
   VELOCITY_COCKPIT_READY_PRESETS,
@@ -2321,6 +2322,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </p>
           </div>
         </div>
+        <span
+          className="shrink-0 self-start rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 py-1 font-mono text-[11px] font-black tracking-wider text-[var(--ps-text)] tabular-nums"
+          title="Versão instalada do aplicativo"
+        >
+          {APP_VERSION}
+        </span>
       </div>
 
       {/* MENU HUB: Grade única uniforme 2 colunas automática conforme modalidade */}
@@ -2340,8 +2347,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 {effectiveDeviceLicense.identity.deviceId}
               </strong>
             </span>
-            <span className="hidden font-mono text-xs opacity-80 sm:inline">
-              · {effectiveDeviceLicense.identity.appVersion}
+            <span className="font-mono text-xs font-bold text-[var(--ps-text)]/80 tabular-nums">
+              · {APP_VERSION}
             </span>
           </div>
           <button

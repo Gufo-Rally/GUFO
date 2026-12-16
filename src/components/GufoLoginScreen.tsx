@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Flag, Mail, UserPlus } from 'lucide-react';
+import { APP_VERSION } from '../version';
 import { normalizeEmail } from '../utils/rallyEventsStorage';
 import { GufoWordmark } from './GufoWordmark';
 
@@ -11,7 +12,7 @@ interface GufoLoginScreenProps {
   onEnterRegularity: (email: string) => void;
   onOpenRegistration: (prefillEmail?: string) => void;
   onEnterVelocity: () => void;
-  onFooterSecretTap: () => void;
+  onOpenSuperAdminLogin: () => void;
 }
 
 export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
@@ -22,12 +23,42 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
   onEnterRegularity,
   onOpenRegistration,
   onEnterVelocity,
-  onFooterSecretTap,
+  onOpenSuperAdminLogin,
 }) => {
   const [email, setEmail] = useState(initialEmail);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const secretTapCountRef = useRef(0);
+  const secretTapTimerRef = useRef<number | null>(null);
 
   const mascotSrc = `${import.meta.env.BASE_URL}assets/gufo-mascot.png`;
+
+  useEffect(() => {
+    return () => {
+      if (secretTapTimerRef.current !== null) {
+        window.clearTimeout(secretTapTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSecretFooterTap = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (secretTapTimerRef.current !== null) {
+      window.clearTimeout(secretTapTimerRef.current);
+    }
+    const next = secretTapCountRef.current + 1;
+    if (next >= 5) {
+      secretTapCountRef.current = 0;
+      secretTapTimerRef.current = null;
+      onOpenSuperAdminLogin();
+      return;
+    }
+    secretTapCountRef.current = next;
+    secretTapTimerRef.current = window.setTimeout(() => {
+      secretTapCountRef.current = 0;
+      secretTapTimerRef.current = null;
+    }, 2200);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,7 +173,13 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
 
       {/* Rodapé Discreto: ID do Aparelho no canto + Acesso Velocidade condicional + 5 Cliques Super Admin */}
       <footer className="relative z-10 mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 px-1 py-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className="rounded-md border border-[var(--ps-border)] bg-[var(--ps-card)]/80 px-1.5 py-0.5 font-mono text-[10px] font-black tracking-wider text-[var(--ps-text)] tabular-nums"
+            title="Versão atual do GUFO Rally"
+          >
+            {APP_VERSION}
+          </span>
           <span
             className="font-mono text-[10px] font-medium tracking-wider text-[var(--ps-muted)] opacity-75 select-all tabular-nums"
             title="ID deste dispositivo"
@@ -164,7 +201,7 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
 
         <button
           type="button"
-          onClick={onFooterSecretTap}
+          onClick={handleSecretFooterTap}
           className="min-h-[36px] cursor-default select-none rounded-lg px-2 font-mono text-[10px] font-medium text-[var(--ps-muted)] opacity-75 transition-opacity hover:opacity-100 active:opacity-100"
         >
           GUFO Rally · PitStop Sports

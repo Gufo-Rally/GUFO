@@ -54,6 +54,7 @@ import {
   normalizeEmail,
   saveCompetitorEmail,
   subscribeRallyEventsUpdates,
+  SUPER_ADMIN_EMAIL,
 } from './utils/rallyEventsStorage';
 import { purgeLegacySerraVelhaFromStorage } from './utils/velocityStorage';
 
@@ -249,7 +250,7 @@ export default function App() {
     getCachedLicenseStatusSync()
   );
   const [checkingDeviceLicense, setCheckingDeviceLicense] = useState(false);
-  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [showAdminSecretModal, setShowAdminSecretModal] = useState(false);
   const [footerTapCount, setFooterTapCount] = useState(0);
   const [isCockpitFullscreen, setIsCockpitFullscreen] = useState(false);
   const [regularityScreenMode, setRegularityScreenMode] = useState<
@@ -304,7 +305,7 @@ export default function App() {
         setBypassLoginForRegistration(true);
         openSettingsSection('system');
       } else {
-        setAdminModalOpen(true);
+        setShowAdminSecretModal(true);
       }
       return;
     }
@@ -522,82 +523,60 @@ export default function App() {
     (regularityScreenMode === 'regularity_admin' || regularityScreenMode === 'organizer_survey');
   const isRegulTabActive = activeTab === 'navegacao' && !isOrganizerTabActive;
 
-  if (shouldShowGufoLogin) {
-    return (
-      <>
-        <GufoLoginScreen
-          deviceId={deviceLicense.identity.deviceId}
-          canAccessVelocity={canAccessVelocity}
-          onEnterRegularity={(email) => {
-            const norm = normalizeEmail(email);
-            saveCompetitorEmail(norm);
-            setSavedCompetitorEmail(norm);
-            setBypassLoginForRegistration(false);
-            setVelocityPortalActive(false);
-            updateRallyMode('regularidade');
-            setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
-            setActiveTab('navegacao');
-          }}
-          onOpenRegistration={(prefillEmail) => {
-            setBypassLoginForRegistration(true);
-            setVelocityPortalActive(false);
-            updateRallyMode('regularidade');
-            setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
-            setActiveTab('navegacao');
-            setRegModalTrigger({
-              nonce: Date.now(),
-              prefillEmail: prefillEmail?.trim() || '',
-            });
-          }}
-          onEnterVelocity={() => {
-            setVelocityPortalActive(true);
-            updateRallyMode('velocidade');
-            setActiveTab('velocidade');
-          }}
-          onFooterSecretTap={handleFooterSecretTap}
-        />
-        <AdminSecretLoginModal
-          open={adminModalOpen}
-          onClose={() => setAdminModalOpen(false)}
-          onSuccess={() => {
-            setAdminModalOpen(false);
-            setBypassLoginForRegistration(true);
-            void runDeviceLicenseCheck();
-            openSettingsSection('system');
-          }}
-        />
-      </>
-    );
-  }
-
-  if (
-    !publicResultSlug &&
+  const mainScreen = shouldShowGufoLogin ? (
+    <GufoLoginScreen
+      deviceId={deviceLicense.identity.deviceId}
+      canAccessVelocity={canAccessVelocity}
+      onEnterRegularity={(email) => {
+        const norm = normalizeEmail(email);
+        saveCompetitorEmail(norm);
+        setSavedCompetitorEmail(norm);
+        setBypassLoginForRegistration(false);
+        setVelocityPortalActive(false);
+        updateRallyMode('regularidade');
+        setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
+        setActiveTab('navegacao');
+      }}
+      onOpenRegistration={(prefillEmail) => {
+        setBypassLoginForRegistration(true);
+        setVelocityPortalActive(false);
+        updateRallyMode('regularidade');
+        setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
+        setActiveTab('navegacao');
+        setRegModalTrigger({
+          nonce: Date.now(),
+          prefillEmail: prefillEmail?.trim() || '',
+        });
+      }}
+      onEnterVelocity={() => {
+        setVelocityPortalActive(true);
+        updateRallyMode('velocidade');
+        setActiveTab('velocidade');
+      }}
+      onOpenSuperAdminLogin={() => setShowAdminSecretModal(true)}
+    />
+  ) : !publicResultSlug &&
     !isApuracao &&
     effectiveRallyMode === 'velocidade' &&
     deviceLicense.status === 'blocked' &&
-    !isSuperAdmin
-  ) {
-    return (
-      <DeviceLicenseGateScreen
-        license={deviceLicense}
-        checking={checkingDeviceLicense}
-        onRetry={() => {
-          void runDeviceLicenseCheck();
-        }}
-        onAdminUnlocked={() => {
-          void runDeviceLicenseCheck();
-        }}
-        onReturnToRegularity={() => {
-          setVelocityPortalActive(false);
-          updateRallyMode('regularidade');
-          setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
-          setActiveTab('navegacao');
-        }}
-      />
-    );
-  }
-
-  return (
+    !isSuperAdmin ? (
+    <DeviceLicenseGateScreen
+      license={deviceLicense}
+      checking={checkingDeviceLicense}
+      onRetry={() => {
+        void runDeviceLicenseCheck();
+      }}
+      onAdminUnlocked={() => {
+        void runDeviceLicenseCheck();
+      }}
+      onReturnToRegularity={() => {
+        setVelocityPortalActive(false);
+        updateRallyMode('regularidade');
+        setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
+        setActiveTab('navegacao');
+      }}
+    />
+  ) : (
     <div
       className={`${
         isFullViewportCanvas
@@ -902,16 +881,6 @@ export default function App() {
         </footer>
       )}
 
-      <AdminSecretLoginModal
-        open={adminModalOpen}
-        onClose={() => setAdminModalOpen(false)}
-        onSuccess={() => {
-          setAdminModalOpen(false);
-          void runDeviceLicenseCheck();
-          openSettingsSection('system');
-        }}
-      />
-
       {/* Modal de Solicitação / Upgrade para Plano PRO */}
       {ENABLE_SUBSCRIPTION_GATE &&
         proModal &&
@@ -994,5 +963,29 @@ export default function App() {
           document.body
         )}
     </div>
+  );
+
+  return (
+    <>
+      {mainScreen}
+      <AdminSecretLoginModal
+        open={showAdminSecretModal}
+        onClose={() => setShowAdminSecretModal(false)}
+        onSuccess={() => {
+          setShowAdminSecretModal(false);
+          const existingEmail = getSavedCompetitorEmail() || user?.email || '';
+          if (!existingEmail) {
+            saveCompetitorEmail(SUPER_ADMIN_EMAIL);
+            setSavedCompetitorEmail(SUPER_ADMIN_EMAIL);
+          }
+          setBypassLoginForRegistration(false);
+          setVelocityPortalActive(false);
+          updateRallyMode('regularidade');
+          setRequestedRegView({ view: 'regularity_admin', nonce: Date.now() });
+          setActiveTab('navegacao');
+          void runDeviceLicenseCheck();
+        }}
+      />
+    </>
   );
 }

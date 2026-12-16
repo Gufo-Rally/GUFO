@@ -3,7 +3,6 @@ import {
   Check,
   EyeOff,
   Flag,
-  Hand,
   Maximize2,
   Move,
   Pencil,
@@ -17,11 +16,14 @@ import type {
   CustomTulipaVectorData,
   RaceMilestoneKind,
   RoadbookTulipa,
+  TulipaBranchKind,
+  TulipaBranchPosition,
   TulipaComposition,
   TulipaIconKind,
   TulipaLayerTransform,
   TulipaStamp,
   TulipaStampIconId,
+  TulipaStraightBranch,
 } from '../types/rally';
 
 export interface TulipaCatalogItem {
@@ -1193,83 +1195,257 @@ function renderBaseMainSvg(icon: TulipaIconKind): React.ReactElement {
   }
 }
 
-function renderBaseRoadSvg(
+export function getDefaultExitAngleForIcon(icon: TulipaIconKind): number | null {
+  switch (icon) {
+    case 'straight':
+    case 't_both':
+    case 'crossroads':
+    case 'fork_y':
+    case 'secondary_right':
+    case 'secondary_left':
+      return 0;
+    case 'slight_right':
+    case 'fork_right':
+    case 'fork_asymmetric_right':
+      return 45;
+    case 'slight_left':
+    case 'fork_left':
+    case 'fork_asymmetric_left':
+      return -45;
+    case 'right':
+    case 't_right':
+    case 'cross_right':
+      return 90;
+    case 'left':
+    case 't_left':
+    case 'cross_left':
+      return -90;
+    case 'sharp_right':
+      return 135;
+    case 'sharp_left':
+      return -135;
+    default:
+      return null;
+  }
+}
+
+export function computeTulipaBranchSegment(branch: TulipaStraightBranch): {
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+} {
+  const ax = 32;
+  const ay = branch.position === 'before' ? 42 : branch.position === 'after' ? 22 : 32;
+  const rad = (branch.angleDeg * Math.PI) / 180;
+  const dx = Math.sin(rad);
+  const dy = -Math.cos(rad);
+  let maxT = 19;
+  if (dx > 1e-6) maxT = Math.min(maxT, (58 - ax) / dx);
+  if (dx < -1e-6) maxT = Math.min(maxT, (6 - ax) / dx);
+  if (dy > 1e-6) maxT = Math.min(maxT, (58 - ay) / dy);
+  if (dy < -1e-6) maxT = Math.min(maxT, (6 - ay) / dy);
+  const t = Math.max(6, maxT);
+  return {
+    ax,
+    ay,
+    bx: Number((ax + t * dx).toFixed(1)),
+    by: Number((ay + t * dy).toFixed(1)),
+  };
+}
+
+function renderCenteredAltForAngleMode(
   icon: TulipaIconKind,
-  baseTransform?: TulipaLayerTransform,
-  altTransform?: TulipaLayerTransform
-): React.ReactElement {
-  const altNode = renderBaseAltSvg(icon);
-  const altTf = formatLayerTransform(altTransform);
-  const baseTf = formatLayerTransform(baseTransform);
+  exitAngleDeg: number
+): React.ReactNode {
+  switch (icon) {
+    case 'right':
+    case 'left':
+    case 'slight_right':
+    case 'slight_left':
+    case 'sharp_right':
+    case 'sharp_left':
+      return Math.abs(exitAngleDeg) >= 12 ? (
+        <line x1="32" y1="32" x2="32" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+      ) : null;
+    case 'fork_right':
+    case 'fork_asymmetric_right':
+      return <line x1="32" y1="32" x2="18" y2="15" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'fork_left':
+    case 'fork_asymmetric_left':
+      return <line x1="32" y1="32" x2="46" y2="15" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'fork_y':
+      return (
+        <>
+          <line x1="32" y1="32" x2="18" y2="15" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+          <line x1="32" y1="32" x2="46" y2="15" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+        </>
+      );
+    case 't_right':
+      return <line x1="12" y1="32" x2="32" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 't_left':
+      return <line x1="32" y1="32" x2="52" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 't_both':
+    case 'crossroads':
+      return <line x1="12" y1="32" x2="52" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'crossroads_x':
+      return <line x1="14" y1="50" x2="50" y2="14" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'cross_right':
+      return (
+        <>
+          <line x1="12" y1="32" x2="32" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+          <line x1="32" y1="32" x2="32" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+        </>
+      );
+    case 'cross_left':
+      return (
+        <>
+          <line x1="52" y1="32" x2="32" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+          <line x1="32" y1="32" x2="32" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+        </>
+      );
+    case 'secondary_right':
+      return (
+        <line
+          x1="32"
+          y1="32"
+          x2="54"
+          y2="32"
+          stroke="#6B7280"
+          strokeWidth="1.8"
+          strokeDasharray="3 2"
+          strokeLinecap="round"
+        />
+      );
+    case 'secondary_left':
+      return (
+        <line
+          x1="32"
+          y1="32"
+          x2="10"
+          y2="32"
+          stroke="#6B7280"
+          strokeWidth="1.8"
+          strokeDasharray="3 2"
+          strokeLinecap="round"
+        />
+      );
+    default:
+      return null;
+  }
+}
+
+function renderExactExitMainSvg(exitAngleDeg: number): React.ReactElement {
+  const deg = Math.max(-150, Math.min(150, exitAngleDeg));
+  const rad = (deg * Math.PI) / 180;
+  const dx = Math.sin(rad);
+  const dy = -Math.cos(rad);
+  const lx = Number((32 + 17.5 * dx).toFixed(1));
+  const ly = Number((32 + 17.5 * dy).toFixed(1));
+  const tx = Number((32 + 20 * dx).toFixed(1));
+  const ty = Number((32 + 20 * dy).toFixed(1));
+
   return (
     <>
-      {altNode ? <g transform={altTf}>{altNode}</g> : null}
-      <g transform={baseTf}>{renderBaseMainSvg(icon)}</g>
+      <path
+        d={`M32,54 L32,32 L${lx},${ly}`}
+        fill="none"
+        stroke="#000000"
+        strokeWidth="4.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="32" cy="54" r="4.5" fill="#000000" />
+      {renderArrowTip(tx, ty, deg - 90)}
     </>
   );
 }
 
-function renderCustomPathLayer(
-  mainPath: string,
-  altPaths?: string[],
+function renderBaseRoadSvg(
+  icon: TulipaIconKind,
   baseTransform?: TulipaLayerTransform,
   altTransform?: TulipaLayerTransform,
-  mainStrokes?: string[]
+  extraAltPaths?: string[],
+  extraMainStrokes?: string[],
+  exitAngleDeg?: number | null,
+  branches?: TulipaStraightBranch[]
 ): React.ReactElement {
-  const effectiveMainList =
-    mainStrokes && mainStrokes.length > 0
-      ? mainStrokes.filter(Boolean)
-      : mainPath
-        ? [mainPath]
-        : [];
-  const primaryPath = effectiveMainList[0] || '';
-  const pts = primaryPath
-    ? primaryPath
-        .replace(/[ML]/gi, ' ')
-        .trim()
-        .split(/\s+/)
-        .map((pair) => pair.split(',').map(Number))
-        .filter((p) => p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
-    : [];
-  const origin = pts[0] || [32, 54];
-  const end = pts[pts.length - 1] || [32, 12];
-  const prev = pts[Math.max(0, pts.length - 2)] || origin;
-  const angle = (Math.atan2(end[1] - prev[1], end[0] - prev[0]) * 180) / Math.PI;
-  const altTf = formatLayerTransform(altTransform);
+  const hasCustomExit = typeof exitAngleDeg === 'number' && Number.isFinite(exitAngleDeg);
+  const altNode = hasCustomExit
+    ? renderCenteredAltForAngleMode(icon, exitAngleDeg)
+    : renderBaseAltSvg(icon);
+  const mainNode = hasCustomExit ? renderExactExitMainSvg(exitAngleDeg) : renderBaseMainSvg(icon);
   const baseTf = formatLayerTransform(baseTransform);
+  const altTf = formatLayerTransform(altTransform) ?? baseTf;
+  const cleanAlts = (extraAltPaths || []).filter(Boolean);
+  const cleanMains = (extraMainStrokes || []).filter(Boolean);
+  const altBranches = (branches || []).filter((b) => b.kind === 'alt');
+  const mainBranches = (branches || []).filter((b) => b.kind === 'main');
 
   return (
     <>
-      <g transform={altTf}>
-        {(altPaths || []).map((p, idx) => (
-          <path
-            key={`alt-${idx}`}
-            d={p}
-            fill="none"
+      {altNode ? <g transform={altTf}>{altNode}</g> : null}
+      {altBranches.map((br, idx) => {
+        const seg = computeTulipaBranchSegment(br);
+        return (
+          <line
+            key={br.id || `br-alt-${idx}`}
+            x1={seg.ax}
+            y1={seg.ay}
+            x2={seg.bx}
+            y2={seg.by}
             stroke="#9CA3AF"
-            strokeWidth="3"
+            strokeWidth="3.2"
             strokeLinecap="round"
-            strokeLinejoin="round"
           />
-        ))}
-      </g>
-      <g transform={baseTf}>
-        {effectiveMainList.map((p, idx) => (
-          <path
-            key={`main-${idx}`}
-            d={p}
-            fill="none"
+        );
+      })}
+      {cleanAlts.length > 0 && (
+        <g transform={formatLayerTransform(altTransform)}>
+          {cleanAlts.map((p, idx) => (
+            <path
+              key={`extra-alt-${idx}`}
+              d={p}
+              fill="none"
+              stroke="#9CA3AF"
+              strokeWidth="3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ))}
+        </g>
+      )}
+      <g transform={baseTf}>{mainNode}</g>
+      {mainBranches.map((br, idx) => {
+        const seg = computeTulipaBranchSegment(br);
+        return (
+          <line
+            key={br.id || `br-main-${idx}`}
+            x1={seg.ax}
+            y1={seg.ay}
+            x2={seg.bx}
+            y2={seg.by}
             stroke="#000000"
-            strokeWidth="4.5"
+            strokeWidth="4.4"
             strokeLinecap="round"
-            strokeLinejoin="round"
           />
-        ))}
-        {pts.length >= 1 && (
-          <circle cx={origin[0]} cy={origin[1]} r="4.5" fill="#000000" />
-        )}
-        {pts.length >= 2 && renderArrowTip(end[0], end[1], angle)}
-      </g>
+        );
+      })}
+      {cleanMains.length > 0 && (
+        <g>
+          {cleanMains.map((p, idx) => (
+            <path
+              key={`extra-main-${idx}`}
+              d={p}
+              fill="none"
+              stroke="#000000"
+              strokeWidth="4.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ))}
+        </g>
+      )}
     </>
   );
 }
@@ -1293,15 +1469,22 @@ export const TulipaDiagram: React.FC<TulipaDiagramProps> = ({
   const effectiveCustomMain = composition?.customPaths?.mainPath || customSvg?.mainPath || '';
   const effectiveCustomMainStrokes =
     composition?.customPaths?.mainStrokes || customSvg?.mainStrokes;
+  const effectiveExtraMainList =
+    effectiveCustomMainStrokes && effectiveCustomMainStrokes.length > 0
+      ? effectiveCustomMainStrokes.filter(Boolean)
+      : effectiveCustomMain
+        ? [effectiveCustomMain]
+        : [];
   const effectiveCustomAlts = composition?.customPaths?.altPaths || customSvg?.altPaths;
   const effectiveBaseTransform = composition?.baseTransform || customSvg?.baseTransform;
   const effectiveAltTransform = composition?.altTransform || customSvg?.altTransform;
+  const effectiveExitAngleDeg =
+    composition?.exitAngleDeg !== undefined
+      ? composition.exitAngleDeg
+      : customSvg?.exitAngleDeg;
+  const effectiveBranches = composition?.branches || customSvg?.branches;
   const stamps = composition?.stamps || [];
   const legacyBadges = !composition && customSvg?.badges ? customSvg.badges : [];
-  const hasCustomVector =
-    (effectiveCustomMainStrokes && effectiveCustomMainStrokes.length > 0) ||
-    Boolean(effectiveCustomMain) ||
-    Boolean(effectiveCustomAlts && effectiveCustomAlts.length > 0);
 
   return (
     <svg
@@ -1312,15 +1495,15 @@ export const TulipaDiagram: React.FC<TulipaDiagramProps> = ({
     >
       <rect x="0" y="0" width="64" height="64" fill="#FFFFFF" />
 
-      {hasCustomVector
-        ? renderCustomPathLayer(
-            effectiveCustomMain,
-            effectiveCustomAlts,
-            effectiveBaseTransform,
-            effectiveAltTransform,
-            effectiveCustomMainStrokes
-          )
-        : renderBaseRoadSvg(effectiveBase, effectiveBaseTransform, effectiveAltTransform)}
+      {renderBaseRoadSvg(
+        effectiveBase,
+        effectiveBaseTransform,
+        effectiveAltTransform,
+        effectiveCustomAlts,
+        effectiveExtraMainList,
+        effectiveExitAngleDeg,
+        effectiveBranches
+      )}
 
       {legacyBadges.map((b, idx) => (
         <React.Fragment key={`badge-${idx}`}>
@@ -1406,11 +1589,11 @@ interface TulipaComposerModalProps {
     interKm?: number;
     totalKm?: number;
   }) => void;
+  onDelete?: () => void;
   onClose: () => void;
 }
 
 type ComposerTab = 'base' | 'construcoes' | 'natureza';
-type CanvasMode = 'drag_stamps' | 'draw_main' | 'draw_alt';
 
 function parsePathToViewBoxPoints(pathStr: string): Array<[number, number]> {
   return pathStr
@@ -1425,6 +1608,28 @@ function pointsToPathStr(pts: Array<[number, number]>): string {
   return pts
     .map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`)
     .join(' ');
+}
+
+function distPointToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-6) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function formatExitAngleBadge(deg: number | null): string {
+  if (deg === null) return 'Ícone Padrão';
+  if (deg === 0) return '0° Reto';
+  return deg > 0 ? `+${deg}° Direita` : `${deg}° Esquerda`;
 }
 
 export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
@@ -1463,17 +1668,35 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   enableDistanceEdit = false,
   availableStages = ['Prova 1'],
   onSave,
+  onDelete,
   onClose,
 }) => {
   const previewSvgRef = useRef<SVGSVGElement | null>(null);
 
   const [tab, setTab] = useState<ComposerTab>('base');
-  const [canvasMode, setCanvasMode] = useState<CanvasMode>('drag_stamps');
   const [quickPosKey, setQuickPosKey] = useState<QuickPositionKey>('right_after');
 
   const [baseSymbol, setBaseSymbol] = useState<TulipaIconKind>(
     () => initialComposition?.baseSymbol || initialIcon || 'straight'
   );
+  const [baseRotationDeg, setBaseRotationDeg] = useState<number>(
+    () => initialComposition?.baseTransform?.rotation || initialCustomSvg?.baseTransform?.rotation || 0
+  );
+  const [exitAngleDeg, setExitAngleDeg] = useState<number | null>(() => {
+    if (initialComposition?.exitAngleDeg !== undefined) return initialComposition.exitAngleDeg;
+    if (initialCustomSvg?.exitAngleDeg !== undefined) return initialCustomSvg.exitAngleDeg;
+    return getDefaultExitAngleForIcon(initialComposition?.baseSymbol || initialIcon || 'straight');
+  });
+  const [branches, setBranches] = useState<TulipaStraightBranch[]>(() => {
+    const raw = initialComposition?.branches || initialCustomSvg?.branches || [];
+    return raw.map((b, idx) => ({
+      ...b,
+      id: b.id || `br_${idx}_${Date.now()}`,
+    }));
+  });
+  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
+  const [draggingBranchId, setDraggingBranchId] = useState<string | null>(null);
+
   const [customMainStrokes, setCustomMainStrokes] = useState<Array<Array<[number, number]>>>(() => {
     const rawStrokes = initialComposition?.customPaths?.mainStrokes || initialCustomSvg?.mainStrokes;
     if (rawStrokes && rawStrokes.length > 0) {
@@ -1487,7 +1710,6 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     const rawAlts = initialComposition?.customPaths?.altPaths || initialCustomSvg?.altPaths || [];
     return rawAlts.map(parsePathToViewBoxPoints).filter((s) => s.length >= 2);
   });
-  const [strokeHistory, setStrokeHistory] = useState<Array<'main' | 'alt'>>([]);
   const [stamps, setStamps] = useState<TulipaStamp[]>(() => {
     if (initialComposition?.stamps) {
       return initialComposition.stamps.map((s, idx) => ({
@@ -1510,9 +1732,6 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
 
   const [selectedStampId, setSelectedStampId] = useState<string | null>(null);
   const [draggingStampId, setDraggingStampId] = useState<string | null>(null);
-  const [isDrawing, setIsDrawing] = useState(false);
-  const [drawingMainIdx, setDrawingMainIdx] = useState<number | null>(null);
-  const [drawingAltIdx, setDrawingAltIdx] = useState<number | null>(null);
 
   const resolveInitialAfer = (): AferMode => {
     if (initialAferMode) return initialAferMode;
@@ -1555,9 +1774,29 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   // Sync state whenever modal opens with a new target
   useEffect(() => {
     if (!open) return;
+    const initBase = initialComposition?.baseSymbol || initialIcon || 'straight';
     setTab('base');
-    setCanvasMode('drag_stamps');
-    setBaseSymbol(initialComposition?.baseSymbol || initialIcon || 'straight');
+    setBaseSymbol(initBase);
+    setBaseRotationDeg(
+      initialComposition?.baseTransform?.rotation || initialCustomSvg?.baseTransform?.rotation || 0
+    );
+    const resolvedExit =
+      initialComposition?.exitAngleDeg !== undefined
+        ? initialComposition.exitAngleDeg
+        : initialCustomSvg?.exitAngleDeg !== undefined
+          ? initialCustomSvg.exitAngleDeg
+          : getDefaultExitAngleForIcon(initBase);
+    setExitAngleDeg(resolvedExit);
+
+    const rawBranches = initialComposition?.branches || initialCustomSvg?.branches || [];
+    const clonedBranches = rawBranches.map((b, idx) => ({
+      ...b,
+      id: b.id || `br_${idx}_${Date.now()}`,
+    }));
+    setBranches(clonedBranches);
+    setSelectedBranchId(clonedBranches[0]?.id || null);
+    setDraggingBranchId(null);
+
     const rawMainStrokes =
       initialComposition?.customPaths?.mainStrokes || initialCustomSvg?.mainStrokes;
     const rawMain = initialComposition?.customPaths?.mainPath || initialCustomSvg?.mainPath;
@@ -1571,10 +1810,6 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     const rawAlts = initialComposition?.customPaths?.altPaths || initialCustomSvg?.altPaths || [];
     const parsedAlts = rawAlts.map(parsePathToViewBoxPoints).filter((s) => s.length >= 2);
     setCustomAltStrokes(parsedAlts);
-    setStrokeHistory([
-      ...parsedMains.map(() => 'main' as const),
-      ...parsedAlts.map(() => 'alt' as const),
-    ]);
 
     if (initialComposition?.stamps) {
       const cloned = initialComposition.stamps.map((s, idx) => ({
@@ -1672,6 +1907,11 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     [stamps, selectedStampId]
   );
 
+  const selectedBranch = useMemo(
+    () => branches.find((b) => b.id === selectedBranchId) || null,
+    [branches, selectedBranchId]
+  );
+
   const customPathsData = useMemo(() => {
     const validMains = customMainStrokes.filter((s) => s.length >= 2).map(pointsToPathStr);
     const validAlts = customAltStrokes.filter((s) => s.length >= 2).map(pointsToPathStr);
@@ -1683,9 +1923,18 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     };
   }, [customMainStrokes, customAltStrokes]);
 
+  const baseTransform = useMemo(
+    (): TulipaLayerTransform | undefined =>
+      baseRotationDeg !== 0 ? { x: 0, y: 0, rotation: baseRotationDeg } : undefined,
+    [baseRotationDeg]
+  );
+
   const liveComposition = useMemo(
     (): TulipaComposition => ({
       baseSymbol,
+      baseTransform,
+      exitAngleDeg,
+      branches: branches.length > 0 ? branches : undefined,
       customPaths: customPathsData,
       stamps: stamps.map((s) => ({
         id: s.id,
@@ -1696,7 +1945,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
         rotation: s.rotation,
       })),
     }),
-    [baseSymbol, customPathsData, stamps]
+    [baseSymbol, baseTransform, exitAngleDeg, branches, customPathsData, stamps]
   );
 
   if (!open) return null;
@@ -1711,28 +1960,29 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     const [vx, vy] = getViewBoxCoords(e);
-    if (canvasMode === 'draw_main') {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      setIsDrawing(true);
-      setCustomMainStrokes((prev) => {
-        setDrawingMainIdx(prev.length);
-        return [...prev, [[vx, vy]]];
-      });
-      setStrokeHistory((prev) => [...prev, 'main']);
-      return;
+
+    // 1. Hit-test ponta/segmento de linha reta adicionada para seleção e arraste do ângulo
+    let hitBranch: TulipaStraightBranch | null = null;
+    let bestBranchDist = 6.5;
+    for (let i = branches.length - 1; i >= 0; i -= 1) {
+      const br = branches[i];
+      const seg = computeTulipaBranchSegment(br);
+      const tipDist = Math.hypot(vx - seg.bx, vy - seg.by);
+      const lineDist = distPointToSegment(vx, vy, seg.ax, seg.ay, seg.bx, seg.by);
+      const d = Math.min(tipDist, lineDist + 1.2);
+      if (d <= bestBranchDist) {
+        bestBranchDist = d;
+        hitBranch = br;
+      }
     }
-    if (canvasMode === 'draw_alt') {
+    if (hitBranch) {
       e.currentTarget.setPointerCapture(e.pointerId);
-      setIsDrawing(true);
-      setCustomAltStrokes((prev) => {
-        setDrawingAltIdx(prev.length);
-        return [...prev, [[vx, vy]]];
-      });
-      setStrokeHistory((prev) => [...prev, 'alt']);
+      setSelectedBranchId(hitBranch.id);
+      setDraggingBranchId(hitBranch.id);
       return;
     }
 
-    // drag_stamps mode: hit-test nearest stamp within 9 viewBox units
+    // 2. Hit-test carimbo mais próximo dentro de 10 unidades do viewBox
     let nearest: TulipaStamp | null = null;
     let bestDist = 10;
     for (let i = stamps.length - 1; i >= 0; i -= 1) {
@@ -1748,7 +1998,6 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
       setSelectedStampId(nearest.id);
       setDraggingStampId(nearest.id);
     } else if (selectedStampId) {
-      // Tapping empty spot moves selected stamp right there
       setStamps((prev) =>
         prev.map((s) => (s.id === selectedStampId ? { ...s, x: vx, y: vy } : s))
       );
@@ -1757,33 +2006,21 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const [vx, vy] = getViewBoxCoords(e);
-    if (canvasMode === 'draw_main' && isDrawing && drawingMainIdx !== null) {
-      setCustomMainStrokes((prev) =>
-        prev.map((stroke, idx) => {
-          if (idx !== drawingMainIdx) return stroke;
-          const last = stroke[stroke.length - 1];
-          if (!last || Math.hypot(vx - last[0], vy - last[1]) >= 2.0) {
-            return [...stroke, [vx, vy]];
-          }
-          return stroke;
+    if (draggingBranchId) {
+      setBranches((prev) =>
+        prev.map((br) => {
+          if (br.id !== draggingBranchId) return br;
+          const ax = 32;
+          const ay = br.position === 'before' ? 42 : br.position === 'after' ? 22 : 32;
+          if (Math.hypot(vx - ax, vy - ay) < 3) return br;
+          const rawDeg = Math.round((Math.atan2(vx - ax, ay - vy) * 180) / Math.PI);
+          const clampedDeg = Math.max(-165, Math.min(165, rawDeg));
+          return { ...br, angleDeg: clampedDeg };
         })
       );
       return;
     }
-    if (canvasMode === 'draw_alt' && isDrawing && drawingAltIdx !== null) {
-      setCustomAltStrokes((prev) =>
-        prev.map((stroke, idx) => {
-          if (idx !== drawingAltIdx) return stroke;
-          const last = stroke[stroke.length - 1];
-          if (!last || Math.hypot(vx - last[0], vy - last[1]) >= 2.0) {
-            return [...stroke, [vx, vy]];
-          }
-          return stroke;
-        })
-      );
-      return;
-    }
-    if (canvasMode === 'drag_stamps' && draggingStampId) {
+    if (draggingStampId) {
       setStamps((prev) =>
         prev.map((s) => (s.id === draggingStampId ? { ...s, x: vx, y: vy } : s))
       );
@@ -1791,40 +2028,40 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   };
 
   const handleSvgPointerUp = () => {
+    setDraggingBranchId(null);
     setDraggingStampId(null);
-    setIsDrawing(false);
-    setDrawingMainIdx(null);
-    setDrawingAltIdx(null);
   };
 
-  const handleUndoLastStroke = () => {
-    if (strokeHistory.length > 0) {
-      const lastKind = strokeHistory[strokeHistory.length - 1];
-      setStrokeHistory((prev) => prev.slice(0, -1));
-      if (lastKind === 'main') {
-        setCustomMainStrokes((prev) => prev.slice(0, -1));
-      } else {
-        setCustomAltStrokes((prev) => prev.slice(0, -1));
-      }
-      return;
-    }
-    if (customAltStrokes.length > 0) {
-      setCustomAltStrokes((prev) => prev.slice(0, -1));
-    } else if (customMainStrokes.length > 0) {
-      setCustomMainStrokes((prev) => prev.slice(0, -1));
-    }
+  const handleAddStraightBranch = (
+    kind: TulipaBranchKind,
+    angleDeg: number,
+    position: TulipaBranchPosition = 'cross'
+  ) => {
+    const newId = `br_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const nextBranch: TulipaStraightBranch = {
+      id: newId,
+      kind,
+      position,
+      angleDeg,
+    };
+    setBranches((prev) => [...prev, nextBranch]);
+    setSelectedBranchId(newId);
   };
 
-  const handleClearAllStrokes = () => {
+  const updateSelectedBranch = (patch: Partial<TulipaStraightBranch>) => {
+    if (!selectedBranchId) return;
+    setBranches((prev) =>
+      prev.map((br) => (br.id === selectedBranchId ? { ...br, ...patch } : br))
+    );
+  };
+
+  const handleClearLegacyStrokes = () => {
     setCustomMainStrokes([]);
     setCustomAltStrokes([]);
-    setStrokeHistory([]);
-    setCanvasMode('drag_stamps');
   };
 
   const handleAddStamp = (iconId: TulipaStampIconId) => {
     const preset = QUICK_POSITION_PRESETS.find((p) => p.key === quickPosKey) || QUICK_POSITION_PRESETS[3];
-    // Slight stagger if another stamp is already on the exact same preset spot
     const sameSpotCount = stamps.filter(
       (s) => Math.hypot(s.x - preset.x, s.y - preset.y) < 5
     ).length;
@@ -1840,7 +2077,6 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     };
     setStamps((prev) => [...prev, newStamp]);
     setSelectedStampId(newId);
-    setCanvasMode('drag_stamps');
   };
 
   const applyQuickPositionToSelected = (preset: (typeof QUICK_POSITION_PRESETS)[number]) => {
@@ -1879,12 +2115,26 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     setInterKmVal(Number(Math.max(0, safeTotal - basePrevKm).toFixed(3)));
   };
 
+  const stepExitAngle = (deltaDeg: number) => {
+    setExitAngleDeg((curr) => {
+      const base = curr ?? getDefaultExitAngleForIcon(baseSymbol) ?? 0;
+      return Math.max(-150, Math.min(150, base + deltaDeg));
+    });
+  };
+
   const handleSaveComposition = () => {
-    const customTulipaSvg: CustomTulipaVectorData | undefined = customPathsData
+    const hasVectorGeometry =
+      Boolean(customPathsData) ||
+      typeof exitAngleDeg === 'number' ||
+      branches.length > 0;
+    const customTulipaSvg: CustomTulipaVectorData | undefined = hasVectorGeometry
       ? {
-          mainPath: customPathsData.mainPath,
-          mainStrokes: customPathsData.mainStrokes,
-          altPaths: customPathsData.altPaths,
+          mainPath: customPathsData?.mainPath || '',
+          mainStrokes: customPathsData?.mainStrokes,
+          altPaths: customPathsData?.altPaths,
+          exitAngleDeg,
+          branches: branches.length > 0 ? branches : undefined,
+          baseTransform,
         }
       : undefined;
 
@@ -1986,28 +2236,43 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                 <svg
                   ref={previewSvgRef}
                   viewBox="0 0 64 64"
-                  className={`h-44 w-44 sm:h-48 sm:w-48 touch-none select-none ${
-                    canvasMode === 'drag_stamps' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
-                  }`}
+                  className="h-44 w-44 sm:h-48 sm:w-48 touch-none select-none cursor-grab active:cursor-grabbing"
                   onPointerDown={handleSvgPointerDown}
                   onPointerMove={handleSvgPointerMove}
                   onPointerUp={handleSvgPointerUp}
                   onPointerCancel={handleSvgPointerUp}
                 >
                   <rect x="0" y="0" width="64" height="64" fill="#FFFFFF" />
-                  {/* Grade discreta para alinhar marcos */}
+                  {/* Grade discreta para alinhar centro e ângulos */}
                   <line x1="32" y1="0" x2="32" y2="64" stroke="#E5E7EB" strokeWidth="0.4" strokeDasharray="2 2" />
                   <line x1="0" y1="32" x2="64" y2="32" stroke="#E5E7EB" strokeWidth="0.4" strokeDasharray="2 2" />
 
-                  {customPathsData || customMainStrokes.length > 0 || customAltStrokes.length > 0
-                    ? renderCustomPathLayer(
-                        customPathsData?.mainPath || '',
-                        customPathsData?.altPaths || [],
-                        undefined,
-                        undefined,
-                        customMainStrokes.map(pointsToPathStr)
-                      )
-                    : renderBaseRoadSvg(baseSymbol)}
+                  {renderBaseRoadSvg(
+                    baseSymbol,
+                    baseTransform,
+                    undefined,
+                    customAltStrokes.filter((s) => s.length >= 2).map(pointsToPathStr),
+                    customMainStrokes.filter((s) => s.length >= 2).map(pointsToPathStr),
+                    exitAngleDeg,
+                    branches
+                  )}
+
+                  {/* Alças interativas na ponta de cada linha reta adicionada */}
+                  {branches.map((br) => {
+                    const seg = computeTulipaBranchSegment(br);
+                    const isSel = br.id === selectedBranchId;
+                    return (
+                      <circle
+                        key={`handle-${br.id}`}
+                        cx={seg.bx}
+                        cy={seg.by}
+                        r={isSel ? 3.5 : 2.5}
+                        fill={isSel ? '#F59E0B' : br.kind === 'main' ? '#18181B' : '#6B7280'}
+                        stroke="#FFFFFF"
+                        strokeWidth="1"
+                      />
+                    );
+                  })}
 
                   {stamps.map((st) => {
                     const isSel = st.id === selectedStampId;
@@ -2034,68 +2299,192 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                 </svg>
               </div>
 
-              {/* Ferramentas Diretas de Desenho Vetorial (Múltiplos Riscos Pretos e Cinzas + Mover Carimbos) */}
-              <div className="w-full max-w-[200px] space-y-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2">
-                <button
-                  type="button"
-                  onClick={() => setCanvasMode('drag_stamps')}
-                  className={`w-full min-h-[32px] px-2 rounded-lg text-[10px] font-black uppercase flex items-center justify-center gap-1.5 border ${
-                    canvasMode === 'drag_stamps'
-                      ? 'bg-amber-400 text-zinc-950 border-amber-300'
-                      : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-color)]'
-                  }`}
-                >
-                  <Hand className="w-3.5 h-3.5" /> Mover Carimbos
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setCanvasMode('draw_main')}
-                  className={`w-full min-h-[34px] px-2 rounded-lg text-[10px] font-black uppercase flex items-center justify-center gap-1.5 border ${
-                    canvasMode === 'draw_main'
-                      ? 'bg-zinc-950 text-white border-emerald-400 ring-1 ring-emerald-400'
-                      : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-color)]'
-                  }`}
-                >
-                  <Pencil className="w-3 h-3" /> + Risco Preto (Via Principal)
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setCanvasMode('draw_alt')}
-                  className={`w-full min-h-[34px] px-2 rounded-lg text-[10px] font-black uppercase flex items-center justify-center gap-1.5 border ${
-                    canvasMode === 'draw_alt'
-                      ? 'bg-zinc-600 text-white border-sky-400 ring-1 ring-sky-400'
-                      : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-color)]'
-                  }`}
-                >
-                  <Pencil className="w-3 h-3 text-zinc-300" /> + Risco Cinza (Saída Falsa)
-                </button>
-
-                <div className="grid grid-cols-2 gap-1 pt-0.5">
-                  <button
-                    type="button"
-                    disabled={customMainStrokes.length === 0 && customAltStrokes.length === 0}
-                    onClick={handleUndoLastStroke}
-                    className="min-h-[30px] px-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[9px] font-black uppercase text-[var(--text-primary)] disabled:opacity-40 flex items-center justify-center gap-1"
-                    title="Desfazer último risco desenhado"
-                  >
-                    <Undo2 className="w-3 h-3" /> Desfazer Risco
-                  </button>
-                  <button
-                    type="button"
-                    disabled={customMainStrokes.length === 0 && customAltStrokes.length === 0}
-                    onClick={handleClearAllStrokes}
-                    className="min-h-[30px] px-1.5 rounded-lg bg-rose-500/15 border border-rose-500/35 text-[9px] font-black uppercase text-rose-300 disabled:opacity-40 flex items-center justify-center gap-1"
-                    title="Limpar todos os traços desenhados"
-                  >
-                    <Trash2 className="w-3 h-3" /> Limpar Traços
-                  </button>
+              {/* Ângulo Exato da Seta Principal (-150° a +150°) + Linhas Retas Cinzas/Preta */}
+              <div className="w-full max-w-[218px] space-y-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2">
+                <div className="space-y-1.5 pb-1.5 border-b border-[var(--border-color)]">
+                  <div className="flex items-center justify-between gap-1 text-[9px] font-black uppercase text-[var(--text-secondary)]">
+                    <span>Saída Principal</span>
+                    <span className="font-mono text-[10px] text-amber-300 tabular-nums">
+                      {formatExitAngleBadge(exitAngleDeg)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-150}
+                    max={150}
+                    step={1}
+                    value={exitAngleDeg ?? 0}
+                    onChange={(e) =>
+                      setExitAngleDeg(Math.max(-150, Math.min(150, Number(e.target.value))))
+                    }
+                    className="w-full accent-amber-400"
+                    title="Ângulo exato de saída da via principal (-150° a +150°)"
+                  />
+                  <div className="grid grid-cols-5 gap-1">
+                    {([-15, -5, 0, 5, 15] as const).map((stepVal) => {
+                      const isZeroReset = stepVal === 0;
+                      const isZeroActive = isZeroReset && exitAngleDeg === 0;
+                      return (
+                        <button
+                          key={stepVal}
+                          type="button"
+                          onClick={() =>
+                            isZeroReset ? setExitAngleDeg(0) : stepExitAngle(stepVal)
+                          }
+                          className={`min-h-[28px] px-0.5 rounded-lg border text-[10px] font-mono font-black ${
+                            isZeroActive
+                              ? 'bg-amber-400/20 border-amber-400 text-amber-300'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] hover:border-amber-400'
+                          }`}
+                        >
+                          {stepVal > 0 ? `+${stepVal}°` : `${stepVal}°`}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
+                {/* Botões 1-toque para adicionar linhas retas cinzas / preta */}
+                <div className="space-y-1">
+                  <div className="text-[9px] font-black uppercase text-[var(--text-secondary)]">
+                    Entradas / Saídas Retas
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleAddStraightBranch('alt', -90, 'cross')}
+                      className="min-h-[30px] px-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] hover:border-zinc-400 text-[9px] font-black text-zinc-300 leading-tight"
+                    >
+                      + Saída Cinza Esq
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddStraightBranch('alt', 90, 'cross')}
+                      className="min-h-[30px] px-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] hover:border-zinc-400 text-[9px] font-black text-zinc-300 leading-tight"
+                    >
+                      + Saída Cinza Dir
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddStraightBranch('alt', 0, 'cross')}
+                      className="min-h-[30px] px-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] hover:border-zinc-400 text-[9px] font-black text-zinc-300 leading-tight"
+                    >
+                      + Saída Cinza Reta
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddStraightBranch('main', 0, 'cross')}
+                      className="min-h-[30px] px-1.5 rounded-lg bg-zinc-950 border border-[var(--border-strong)] hover:border-amber-400 text-[9px] font-black text-white leading-tight"
+                    >
+                      + Linha Preta Reta
+                    </button>
+                  </div>
+                </div>
+
+                {/* Lista e ajuste da linha reta selecionada */}
+                {branches.length > 0 && (
+                  <div className="space-y-1.5 pt-1 border-t border-[var(--border-color)]">
+                    <div className="flex flex-wrap gap-1">
+                      {branches.map((br, idx) => {
+                        const isSel = br.id === selectedBranchId;
+                        return (
+                          <button
+                            key={br.id}
+                            type="button"
+                            onClick={() => setSelectedBranchId(br.id)}
+                            className={`px-1.5 py-0.5 rounded-md text-[9px] font-mono font-black border ${
+                              isSel
+                                ? 'bg-amber-400 text-zinc-950 border-amber-300'
+                                : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-color)]'
+                            }`}
+                          >
+                            {br.kind === 'main' ? 'Preta' : 'Cinza'} #{idx + 1} ({br.angleDeg > 0 ? `+${br.angleDeg}` : br.angleDeg}°)
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {selectedBranch && (
+                      <div className="space-y-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] p-1.5">
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              { id: 'before', label: 'Antes' },
+                              { id: 'cross', label: 'Cruz.' },
+                              { id: 'after', label: 'Depois' },
+                            ] as const
+                          ).map((pos) => (
+                            <button
+                              key={pos.id}
+                              type="button"
+                              onClick={() => updateSelectedBranch({ position: pos.id })}
+                              className={`min-h-[24px] rounded text-[9px] font-black border ${
+                                selectedBranch.position === pos.id
+                                  ? 'bg-sky-500 text-white border-sky-400'
+                                  : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)]'
+                              }`}
+                            >
+                              {pos.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex items-center justify-between gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateSelectedBranch({
+                                angleDeg: Math.max(-165, selectedBranch.angleDeg - 15),
+                              })
+                            }
+                            className="h-7 px-2 rounded bg-[var(--bg-card)] border border-[var(--border-strong)] text-[10px] font-mono font-black"
+                          >
+                            -15°
+                          </button>
+                          <span className="font-mono text-[10px] font-black text-amber-300 tabular-nums">
+                            {selectedBranch.angleDeg > 0
+                              ? `+${selectedBranch.angleDeg}°`
+                              : `${selectedBranch.angleDeg}°`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateSelectedBranch({
+                                angleDeg: Math.min(165, selectedBranch.angleDeg + 15),
+                              })
+                            }
+                            className="h-7 px-2 rounded bg-[var(--bg-card)] border border-[var(--border-strong)] text-[10px] font-mono font-black"
+                          >
+                            +15°
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBranches((prev) =>
+                                prev.filter((b) => b.id !== selectedBranch.id)
+                              );
+                              setSelectedBranchId(null);
+                            }}
+                            className="h-7 px-1.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300"
+                            title="Excluir linha selecionada"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {(customMainStrokes.length > 0 || customAltStrokes.length > 0) && (
-                  <div className="text-center text-[9px] font-mono font-bold text-emerald-300">
-                    {customMainStrokes.length} preto(s) · {customAltStrokes.length} cinza(s)
+                  <div className="flex items-center justify-between gap-1 pt-0.5 text-[9px] font-mono font-bold text-zinc-400">
+                    <span>Traços legados ativos</span>
+                    <button
+                      type="button"
+                      onClick={handleClearLegacyStrokes}
+                      className="text-rose-300 hover:text-rose-200 font-sans font-black uppercase"
+                    >
+                      Limpar
+                    </button>
                   </div>
                 )}
               </div>
@@ -2178,7 +2567,6 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                             type="button"
                             onClick={() => {
                               setSelectedStampId(st.id || null);
-                              setCanvasMode('drag_stamps');
                             }}
                             className={`px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 ${
                               active
@@ -2893,17 +3281,15 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
               {tab === 'base' && (
                 <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
                   {TULIPA_CATALOG.map((item) => {
-                    const active = !customPathsData && baseSymbol === item.kind;
+                    const active = baseSymbol === item.kind;
                     return (
                       <button
                         key={item.kind}
                         type="button"
                         onClick={() => {
                           setBaseSymbol(item.kind);
-                          setCustomMainStrokes([]);
-                          setCustomAltStrokes([]);
-                          setStrokeHistory([]);
-                          setCanvasMode('drag_stamps');
+                          setBaseRotationDeg(0);
+                          setExitAngleDeg(getDefaultExitAngleForIcon(item.kind));
                           if (item.kind === 'neutral') setRefType('N');
                         }}
                         className={`flex flex-col items-center gap-1 rounded-xl border p-1.5 transition ${
@@ -2977,13 +3363,25 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
 
         {/* Rodapé de Confirmação */}
         <div className="shrink-0 border-t border-[var(--border-color)] bg-[var(--bg-card)] px-3 py-2.5 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[42px] px-4 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-primary)]"
-          >
-            Cancelar
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[42px] px-4 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-primary)]"
+            >
+              Cancelar
+            </button>
+            {onDelete && (
+              <button
+                type="button"
+                onClick={onDelete}
+                className="min-h-[42px] px-3 rounded-xl border border-rose-500/45 bg-rose-500/15 hover:bg-rose-500/25 text-xs font-black uppercase text-rose-300 flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Excluir</span>
+              </button>
+            )}
+          </div>
           <button
             type="button"
             onClick={handleSaveComposition}

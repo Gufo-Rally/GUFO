@@ -323,6 +323,16 @@ export type TulipaStampIconId =
   | 'skull_2'
   | 'skull_3';
 
+export type TulipaBranchKind = 'alt' | 'main';
+export type TulipaBranchPosition = 'before' | 'cross' | 'after';
+
+export interface TulipaStraightBranch {
+  id: string;
+  kind: TulipaBranchKind;
+  position: TulipaBranchPosition;
+  angleDeg: number; // -165..+165 relativo ao sentido para cima (0° = cima, + = dir, - = esq)
+}
+
 export interface TulipaLayerTransform {
   x: number;
   y: number;
@@ -342,6 +352,8 @@ export interface TulipaComposition {
   baseSymbol: TulipaIconKind;
   baseTransform?: TulipaLayerTransform;
   altTransform?: TulipaLayerTransform;
+  exitAngleDeg?: number | null;
+  branches?: TulipaStraightBranch[];
   customPaths?: {
     mainPath: string;
     mainStrokes?: string[];
@@ -354,6 +366,8 @@ export interface CustomTulipaVectorData {
   mainPath: string;
   mainStrokes?: string[];
   altPaths?: string[];
+  exitAngleDeg?: number | null;
+  branches?: TulipaStraightBranch[];
   baseTransform?: TulipaLayerTransform;
   altTransform?: TulipaLayerTransform;
   badges?: Array<{

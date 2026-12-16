@@ -10,13 +10,13 @@ import {
   FileText,
   Flag,
   Layers,
+  Loader2,
   Map as MapIcon,
   MapPin,
   Package,
   Pause,
   Pencil,
   Play,
-  Plus,
   RotateCcw,
   Route,
   Save,
@@ -55,9 +55,11 @@ import {
 } from '../utils/officialExports';
 import {
   calculateRoadbookIdealTimes,
+  fetchOsmRoadIntersectionsAlongTrack,
   findAllRoutePassagesNearPoint,
   formatIdealSingleHourCentisMs,
   formatTdnDurationLabel,
+  generateAutoReferencesFromRoute,
   generateAutoSecretPcsAlongRoute,
   getAferBannerLabel,
   getRaceMilestoneLabel,
@@ -564,28 +566,33 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
   // Levantamento em 2 etapas (1. Traçar Rota -> 2. Colocar Tulipas & PCs) com suporte nativo a laços
   const [surveyStageMode, setSurveyStageMode] = useState<'trace_route' | 'place_refs'>(() =>
-    (event.officialTrack && event.officialTrack.length >= 2) ||
-    (event.roadbook?.tulipas && event.roadbook.tulipas.length > 0)
-      ? 'place_refs'
-      : 'trace_route'
+    event.roadbook?.tulipas && event.roadbook.tulipas.length > 0 ? 'place_refs' : 'trace_route'
   );
   const [traceSnapMode, setTraceSnapMode] = useState<'road' | 'direct'>('road');
   const [traceUndoHistory, setTraceUndoHistory] = useState<
     Array<Array<{ lat: number; lon: number; km: number; speedKmh?: number }>>
   >([]);
-  const [loopPassPicker, setLoopPassPicker] = useState<{
+  const [routePointMenu, setRoutePointMenu] = useState<{
     lat: number;
     lon: number;
+    x: number;
+    y: number;
+    whiteVertexIdx: number | null;
     passages: RoutePassageMatch[];
     selectedPassIdx: number;
   } | null>(null);
   const handleMapClickRef = useRef<((lat: number, lon: number) => void) | null>(null);
+  const openPlaceRefMenuAtRef = useRef<
+    ((lat: number, lon: number, whiteVertexIdx: number | null) => void) | null
+  >(null);
+  const lineMouseDownHandledRef = useRef(0);
 
-  // Popover ⚡ PCs Auto
+  // Popover ⚡ PCs Auto & Gerador 🪄 Criar Referências
   const [showAutoPcPopover, setShowAutoPcPopover] = useState(false);
   const [autoPcIntervalKm, setAutoPcIntervalKm] = useState('2.0');
   const [autoPcOnlyV, setAutoPcOnlyV] = useState(true);
   const [autoPcReplacePrev, setAutoPcReplacePrev] = useState(true);
+  const [generatingAutoRefs, setGeneratingAutoRefs] = useState(false);
 
   // Parâmetros rápidos de inserção de Tulipa (suporte Médias A/B/C ou Única)
   const [speedMode] = useState<RoadbookSpeedMode>(() =>
@@ -611,14 +618,6 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   // Compositor Interativo de Tulipas CBA
   const [showComposerModal, setShowComposerModal] = useState(false);
   const [editingTulipaIdx, setEditingTulipaIdx] = useState<number | null>(null);
-
-  // Modal + PC Unificado
-  const [showPcModal, setShowPcModal] = useState(false);
-  const [pcStage, setPcStage] = useState(() => availableStages[0] || DEFAULT_STAGE_FALLBACK);
-  const [pcRadius, setPcRadius] = useState(15);
-  const [pcDiscardable, setPcDiscardable] = useState(false);
-  const [pcSecretHidden, setPcSecretHidden] = useState(false);
-  const [pcLineAngleDeg, setPcLineAngleDeg] = useState(0);
 
   const eventCategories = useMemo(() => resolveEventCategories(event), [event]);
 
@@ -756,6 +755,10 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
     map.on('dragstart', () => {
       setAutoFollow(false);
+    });
+
+    map.on('movestart zoomstart', () => {
+      setRoutePointMenu(null);
     });
 
     map.on('click', (ev: L.LeafletMouseEvent) => {
@@ -1075,9 +1078,36 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         opacity: 0.92,
       }).addTo(overlay);
 
-      // No Modo 2 (Colocar Tulipas & PCs), clicar na linha azul seleciona a passagem exata (com suporte a laços).
-      // No Modo 1 (Traçar Rota), segurar/arrastar na linha azul cria ponto branco intermediário e puxa o traçado.
+      // No Modo 2 (Colocar Tulipas & PCs), tocar na linha azul abre o menu compacto naquela posição (com suporte a laços).
+      // No Modo 1 (Traçar Rota), clicar/arrastar na linha azul cria ponto branco intermediário e puxa o traçado sem alertas.
+      routeLine.on('click', (ev: L.LeafletMouseEvent) => {
+        if (ev.originalEvent) {
+          L.DomEvent.stopPropagation(ev.originalEvent);
+        }
+        if (Date.now() - lineMouseDownHandledRef.current < 450) return;
+
+        const lat = Number(ev.latlng.lat.toFixed(6));
+        const lon = Number(ev.latlng.lng.toFixed(6));
+
+        if (surveyStageMode === 'place_refs' && !gpsRunning) {
+          openPlaceRefMenuAtRef.current?.(lat, lon, null);
+          return;
+        }
+
+        if (surveyStageMode === 'trace_route' && !gpsRunning) {
+          const segIdx = findBestInsertionSegmentIndex(polyPoints, lat, lon);
+          pinnedHandleKeysRef.current.add(`${lat.toFixed(5)},${lon.toFixed(5)}`);
+          const inserted = [
+            ...baseTrack.slice(0, segIdx + 1),
+            { lat, lon, km: 0 },
+            ...baseTrack.slice(segIdx + 1),
+          ];
+          applyTrackReshapeAndCascade(inserted, tulipas, undefined, { atIdx: segIdx, delta: 1 });
+        }
+      });
+
       routeLine.on('mousedown', (ev: L.LeafletMouseEvent) => {
+        lineMouseDownHandledRef.current = Date.now();
         if (ev.originalEvent) {
           L.DomEvent.stopPropagation(ev.originalEvent);
           L.DomEvent.preventDefault(ev.originalEvent);
@@ -1086,7 +1116,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         if (surveyStageMode === 'place_refs' && !gpsRunning) {
           const lat = Number(ev.latlng.lat.toFixed(6));
           const lon = Number(ev.latlng.lng.toFixed(6));
-          handleMapClickRef.current?.(lat, lon);
+          openPlaceRefMenuAtRef.current?.(lat, lon, null);
           return;
         }
 
@@ -1102,12 +1132,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
             { lat: fixedLat, lon: fixedLon, km: 0 },
             ...baseTrack.slice(segIdx + 1),
           ];
-          applyTrackReshapeAndCascade(
-            inserted,
-            tulipas,
-            'Ponto branco criado na linha azul!',
-            { atIdx: segIdx, delta: 1 }
-          );
+          applyTrackReshapeAndCascade(inserted, tulipas, undefined, { atIdx: segIdx, delta: 1 });
           return;
         }
 
@@ -1134,11 +1159,9 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           }),
         }).addTo(overlay);
 
-        let moved = false;
         let lastLatLng = ev.latlng;
 
         const onMove = (moveEv: L.LeafletMouseEvent) => {
-          moved = true;
           lastLatLng = moveEv.latlng;
           previewLine.setLatLngs([startPt, [lastLatLng.lat, lastLatLng.lng], endPt]);
           previewDot.setLatLng(lastLatLng);
@@ -1163,14 +1186,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
             { lat: fixedLat, lon: fixedLon, km: 0 },
             ...baseTrack.slice(segIdx + 1),
           ];
-          applyTrackReshapeAndCascade(
-            inserted,
-            tulipas,
-            moved
-              ? 'Ponto branco criado e traçado ajustado · KM recalculado!'
-              : 'Ponto branco criado na linha azul — arraste para ajustar a curva!',
-            { atIdx: segIdx, delta: 1 }
-          );
+          applyTrackReshapeAndCascade(inserted, tulipas, undefined, { atIdx: segIdx, delta: 1 });
         };
 
         const onUp = () => commitPoint();
@@ -1244,13 +1260,18 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           zIndexOffset: 200,
         }).addTo(overlay);
 
-        // Garante suporte ao Modo 1 (popup remover/converter) e Modo 2 (clicar no ponto branco já vincula passagem/laço!)
+        // No Modo 2, tocar no ponto branco abre menu compacto naquele ponto (Tulipa, PC Secreto ou Remover Ponto).
+        // No Modo 1, clicar abre popup rápido de remoção/conversão e arrastar ajusta a linha sem banners.
         if (surveyStageMode === 'place_refs' && !gpsRunning) {
           handleMarker.on('click', (ev: L.LeafletMouseEvent) => {
             if (ev.originalEvent) {
               L.DomEvent.stopPropagation(ev.originalEvent);
             }
-            handleMapClickRef.current?.(Number(h.lat.toFixed(6)), Number(h.lon.toFixed(6)));
+            openPlaceRefMenuAtRef.current?.(
+              Number(h.lat.toFixed(6)),
+              Number(h.lon.toFixed(6)),
+              h.kind === 'vertex' ? h.trackIdx : null
+            );
           });
         } else {
           const whitePopup = document.createElement('div');
@@ -1262,7 +1283,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
           const convertBtn = document.createElement('button');
           convertBtn.type = 'button';
-          convertBtn.textContent = '📍 Converter em Tulipa / Referência';
+          convertBtn.textContent = '📍 Colocar Tulipa / PC Aqui';
           convertBtn.style.cssText =
             'width:100%;padding:7px 10px;border-radius:8px;border:none;background:#FBBF24;color:#090A0D;font-size:11px;font-weight:900;cursor:pointer;text-align:left;';
           convertBtn.onclick = (ev) => {
@@ -1273,7 +1294,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
             setGpsRunning(false);
             setSurveyStageMode('place_refs');
             setTapMapToPlace(true);
-            handleMapClickRef.current?.(fixedLat, fixedLon);
+            openPlaceRefMenuAtRef.current?.(
+              fixedLat,
+              fixedLon,
+              h.kind === 'vertex' ? h.trackIdx : null
+            );
           };
           whitePopup.appendChild(convertBtn);
 
@@ -1291,15 +1316,10 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                 pinnedHandleKeysRef.current.delete(`${oldPt.lat.toFixed(5)},${oldPt.lon.toFixed(5)}`);
               }
               const nextTrack = baseTrack.filter((_, ti) => ti !== h.trackIdx);
-              applyTrackReshapeAndCascade(
-                nextTrack,
-                tulipas,
-                'Ponto branco removido · Traçado recalculado!',
-                { atIdx: h.trackIdx, delta: -1 }
-              );
-            } else {
-              setSavedToast('Ponto intermediário dispensado.');
-              window.setTimeout(() => setSavedToast(''), 1600);
+              applyTrackReshapeAndCascade(nextTrack, tulipas, undefined, {
+                atIdx: h.trackIdx,
+                delta: -1,
+              });
             }
           };
           whitePopup.appendChild(removeBtn);
@@ -1309,6 +1329,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
         handleMarker.on('dragstart', () => {
           handleMarker.closePopup();
+          setRoutePointMenu(null);
         });
 
         handleMarker.on('dragend', () => {
@@ -1335,7 +1356,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           applyTrackReshapeAndCascade(
             nextTrack,
             tulipas,
-            'Traçado ajustado na linha azul · KM recalculado!',
+            undefined,
             h.kind === 'midpoint' ? { atIdx: h.trackIdx, delta: 1 } : undefined
           );
         });
@@ -1427,7 +1448,17 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         }),
       }).addTo(overlay);
 
-      if (pcInfo) {
+      if (surveyStageMode === 'place_refs' && !gpsRunning) {
+        marker.on('click', (ev: L.LeafletMouseEvent) => {
+          if (ev.originalEvent) {
+            L.DomEvent.stopPropagation(ev.originalEvent);
+          }
+          setRoutePointMenu(null);
+          setTappedCoord(null);
+          setEditingTulipaIdx(idx);
+          setShowComposerModal(true);
+        });
+      } else if (pcInfo) {
         const currentAngle = pcInfo.lineAngleDeg ?? t.pcLineAngleDeg ?? 0;
         const pcPopup = document.createElement('div');
         pcPopup.style.cssText = 'font-family:sans-serif;font-size:12px;min-width:225px;color:#0f172a;';
@@ -1508,10 +1539,14 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           `<div style="font-family:sans-serif;font-size:12px;">
             <strong>#${t.tulipa} · ${t.type || 'V'} ${t.section ?? 1}</strong> (${t.totalKm.toFixed(3)} km)<br/>
             <span>${t.notes || 'Sem observação'}</span><br/>
-            <small>Arraste o pino ou a linha azul na estrada para recalcular distâncias e tempos.</small>
+            <small>Mude para "2. Colocar Tulipas & PCs" para editar ou excluir.</small>
           </div>`
         );
       }
+
+      marker.on('dragstart', () => {
+        setRoutePointMenu(null);
+      });
 
       marker.on('dragend', () => {
         const pos = marker.getLatLng();
@@ -1532,12 +1567,48 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
   const activeInsertCoord = tapMapToPlace && tappedCoord ? tappedCoord : lastCoord;
 
+  const openPlaceRefMenuAt = (lat: number, lon: number, whiteVertexIdx: number | null) => {
+    const baseTrack = getBaseTrackForEdit();
+    let passages: RoutePassageMatch[] = [];
+    if (baseTrack.length >= 2) {
+      passages = findAllRoutePassagesNearPoint(baseTrack, lat, lon, 75);
+      if (passages.length === 0) {
+        const proj = projectPointOntoTrack(baseTrack, lat, lon);
+        if (proj && proj.distM <= 140) {
+          passages = [{ ...proj, passNumber: 1 }];
+        }
+      }
+    }
+    const anchorLat = passages[0]?.projLat ?? lat;
+    const anchorLon = passages[0]?.projLon ?? lon;
+    const pt = mapRef.current?.latLngToContainerPoint([anchorLat, anchorLon]);
+    const containerW = mapContainerRef.current?.clientWidth ?? 360;
+    const containerH = mapContainerRef.current?.clientHeight ?? 480;
+    const x = pt ? pt.x : containerW / 2;
+    const y = pt ? pt.y : containerH * 0.55;
+
+    setTapMapToPlace(true);
+    setTappedCoord({ lat: anchorLat, lon: anchorLon });
+    setTappedRouteAnchor(passages[0] ?? null);
+    setRoutePointMenu({
+      lat: anchorLat,
+      lon: anchorLon,
+      x,
+      y,
+      whiteVertexIdx,
+      passages,
+      selectedPassIdx: 0,
+    });
+  };
+  openPlaceRefMenuAtRef.current = openPlaceRefMenuAt;
+
   // Handler atualizado por renderização para cliques no mapa nos modos 1 (Traçar Rota) e 2 (Colocar Tulipas & PCs)
   handleMapClickRef.current = (lat: number, lon: number) => {
     const baseTrack = getBaseTrackForEdit();
 
     if (surveyStageMode === 'trace_route' && !gpsRunning) {
-      // MODO 1: Traçar Rota (Linha Azul) sequencialmente sem abrir modais de tulipa
+      // MODO 1: Traçar Rota (Linha Azul) contínua e silenciosa sem banners nem modais
+      setRoutePointMenu(null);
       const snapshot = baseTrack.map((pt) => ({ ...pt }));
       setTraceUndoHistory((prev) => [...prev.slice(-39), snapshot]);
       pinnedHandleKeysRef.current.add(`${lat.toFixed(5)},${lon.toFixed(5)}`);
@@ -1555,7 +1626,6 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       if (traceSnapMode === 'road' && prevPt) {
         const reqId = ++routeSeqRef.current;
         const anchorTrackLen = baseTrack.length;
-        setSavedToast(`Ponto adicionado (${newTotal.toFixed(3)} km) · Ajustando pela estrada...`);
         void fetchOsrmRoadRoute(prevPt, { lat, lon }).then((roadPts) => {
           if (routeSeqRef.current !== reqId) return;
           if (roadPts.length > 2) {
@@ -1567,50 +1637,16 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                 speedKmh: tAvg,
               })),
             ];
-            applyTrackReshapeAndCascade(
-              stitched,
-              tulipas,
-              `Rota traçada pela estrada: ${recalculateTrackDistances(stitched).slice(-1)[0]?.km.toFixed(3) ?? newTotal.toFixed(3)} km`
-            );
-          } else {
-            setSavedToast(`Ponto adicionado · Total ${newTotal.toFixed(3)} km`);
-            window.setTimeout(() => setSavedToast(''), 1400);
+            applyTrackReshapeAndCascade(stitched, tulipas);
           }
         });
-      } else {
-        setSavedToast(
-          baseTrack.length === 0
-            ? 'Ponto inicial (0.000 km) marcado! Clique nos próximos pontos da rota.'
-            : `Ponto adicionado · Total ${newTotal.toFixed(3)} km`
-        );
-        window.setTimeout(() => setSavedToast(''), 1500);
       }
       return;
     }
 
-    // MODO 2: Colocar Tulipas & PCs sobre a rota (com suporte a múltiplas passagens / laços)
-    setTapMapToPlace(true);
-    if (!gpsRunning && baseTrack.length >= 2) {
-      const passages = findAllRoutePassagesNearPoint(baseTrack, lat, lon, 70);
-      if (passages.length > 1) {
-        setLoopPassPicker({ lat, lon, passages, selectedPassIdx: 0 });
-        return;
-      }
-      if (passages.length === 1 && passages[0].distM <= 140) {
-        const pass = passages[0];
-        setTappedCoord({ lat: pass.projLat, lon: pass.projLon });
-        setTappedRouteAnchor(pass);
-        setEditingTulipaIdx(null);
-        setShowComposerModal(true);
-        return;
-      }
-    }
-
-    setTappedCoord({ lat, lon });
-    setTappedRouteAnchor(null);
+    // MODO 2: Colocar Tulipas & PCs sobre qualquer trecho da linha azul ou ponto do mapa (com suporte a laços)
     if (!gpsRunning && surveyStageMode === 'place_refs') {
-      setEditingTulipaIdx(null);
-      setShowComposerModal(true);
+      openPlaceRefMenuAt(lat, lon, null);
     }
   };
 
@@ -1618,21 +1654,13 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     if (traceUndoHistory.length > 0) {
       const prevSnapshot = traceUndoHistory[traceUndoHistory.length - 1];
       setTraceUndoHistory((prev) => prev.slice(0, -1));
-      applyTrackReshapeAndCascade(
-        prevSnapshot,
-        tulipas,
-        `Último trecho da linha azul desfeito (${prevSnapshot[prevSnapshot.length - 1]?.km.toFixed(3) ?? '0.000'} km)`
-      );
+      applyTrackReshapeAndCascade(prevSnapshot, tulipas);
       return;
     }
     const baseTrack = getBaseTrackForEdit();
     if (baseTrack.length > 0) {
       const trimmed = baseTrack.slice(0, -1);
-      applyTrackReshapeAndCascade(
-        trimmed,
-        tulipas,
-        `Último ponto removido (${trimmed[trimmed.length - 1]?.km.toFixed(3) ?? '0.000'} km)`
-      );
+      applyTrackReshapeAndCascade(trimmed, tulipas);
     }
   };
 
@@ -1727,15 +1755,20 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       pcDiscardable?: boolean;
       pcLineAngleDeg?: number;
       totalKmOverride?: number;
+      anchorOverride?: RoutePassageMatch | null;
+      coordOverride?: { lat: number; lon: number };
     }
   ) => {
     const baseTrack = getBaseTrackForEdit();
     const lastExistingKm = tulipas.length > 0 ? tulipas[tulipas.length - 1].totalKm : 0;
+    const effCoord = overrideMeta?.coordOverride ?? activeInsertCoord;
     const proj =
-      tappedRouteAnchor ??
-      (tapMapToPlace && tappedCoord && !gpsRunning && baseTrack.length >= 2
-        ? projectPointOntoTrack(baseTrack, tappedCoord.lat, tappedCoord.lon)
-        : null);
+      overrideMeta?.anchorOverride !== undefined
+        ? overrideMeta.anchorOverride
+        : tappedRouteAnchor ??
+          (tapMapToPlace && effCoord && !gpsRunning && baseTrack.length >= 2
+            ? projectPointOntoTrack(baseTrack, effCoord.lat, effCoord.lon)
+            : null);
 
     const hasPreTracedRouteAnchor =
       typeof overrideMeta?.totalKmOverride !== 'number' &&
@@ -1760,21 +1793,21 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     const isMidRoute = mapMidRoute || manualMidRoute;
 
     let targetKm = Number(odoKm.toFixed(3));
-    let insertLat = activeInsertCoord.lat;
-    let insertLon = activeInsertCoord.lon;
+    let insertLat = effCoord.lat;
+    let insertLon = effCoord.lon;
     let insertSegIdx = Math.max(0, baseTrack.length - 2);
 
     if (mapMidRoute && proj) {
       targetKm = proj.km;
       insertSegIdx = proj.segIdx;
-      insertLat = proj.distM <= 55 ? proj.projLat : activeInsertCoord.lat;
-      insertLon = proj.distM <= 55 ? proj.projLon : activeInsertCoord.lon;
+      insertLat = proj.distM <= 55 ? proj.projLat : effCoord.lat;
+      insertLon = proj.distM <= 55 ? proj.projLon : effCoord.lon;
     } else if (manualMidRoute && typeof overrideMeta?.totalKmOverride === 'number') {
       targetKm = Number(Math.max(0, overrideMeta.totalKmOverride).toFixed(3));
-      if (tapMapToPlace && tappedCoord && proj && proj.distM <= 250) {
+      if (tapMapToPlace && effCoord && proj && proj.distM <= 250) {
         insertSegIdx = proj.segIdx;
-        insertLat = proj.distM <= 45 ? proj.projLat : tappedCoord.lat;
-        insertLon = proj.distM <= 45 ? proj.projLon : tappedCoord.lon;
+        insertLat = proj.distM <= 45 ? proj.projLat : effCoord.lat;
+        insertLon = proj.distM <= 45 ? proj.projLon : effCoord.lon;
       } else if (baseTrack.length >= 2) {
         const interp = interpolateCoordAtKm(baseTrack, targetKm);
         if (interp) {
@@ -1925,6 +1958,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     const nextList = calculateRoadbookIdealTimes(mergedRaw, speedMode);
     setTulipas(nextList);
     setTappedRouteAnchor(null);
+    setTappedCoord(null);
 
     if (isMidRoute) {
       // Se já existe rota traçada e o ponto está sobre o segmento sem necessidade de deformar a polilinha,
@@ -1953,10 +1987,10 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       setTNote('');
       setSavedToast(
         overrideMeta?.isPc
-          ? `PC vinculado ao segmento #${insertSegIdx + 1} (${targetKm.toFixed(3)} km)!`
-          : `Ref vinculada à rota em ${targetKm.toFixed(3)} km!`
+          ? `PC inserido na rota (${targetKm.toFixed(3)} km)!`
+          : `Tulipa inserida na rota (${targetKm.toFixed(3)} km)!`
       );
-      window.setTimeout(() => setSavedToast(''), 2200);
+      window.setTimeout(() => setSavedToast(''), 2000);
       return;
     }
 
@@ -1973,7 +2007,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     setTNote('');
     setSavedToast(
       overrideMeta?.isPc
-        ? `PC ${pcs.length + 1} inserido na Ref #${tentativeNum} (${targetKm.toFixed(3)} km)!`
+        ? `PC ${pcs.length + 1} inserido (${targetKm.toFixed(3)} km)!`
         : `Ref #${tentativeNum} inserida em ${targetKm.toFixed(3)} km!`
     );
     window.setTimeout(() => setSavedToast(''), 1800);
@@ -1995,25 +2029,6 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         applyTrackReshapeAndCascade(stitched, nextList);
       });
     }
-  };
-
-  const handleAddPc = () => {
-    const number = pcs.length + 1;
-    insertQuickTulipa('straight', undefined, undefined, {
-      type: tType === 'N' ? 'V' : tType,
-      notes:
-        tNote.trim() ||
-        (pcSecretHidden ? `PC Secreto ${number} (${pcStage})` : `PC ${number} · ${pcStage}`),
-      isPc: true,
-      isHiddenSecretPc: pcSecretHidden,
-      pcStageName: pcStage,
-      pcRadiusM: Math.max(5, Math.min(200, pcRadius)),
-      pcDiscardable,
-      pcLineAngleDeg,
-    });
-    setShowPcModal(false);
-    setPcSecretHidden(false);
-    setPcLineAngleDeg(0);
   };
 
   const handleGenerateAutoPcs = () => {
@@ -2048,6 +2063,44 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         : 'Nenhum novo PC inserido nesse intervalo (verifique extensão da rota ou trechos N/D).'
     );
     window.setTimeout(() => setSavedToast(''), 3200);
+  };
+
+  const handleGenerateAutoReferences = async () => {
+    const trackForAuto = getBaseTrackForEdit();
+    if (trackForAuto.length < 2) {
+      setSavedToast('Trace a linha azul no mapa (mínimo 2 pontos) antes de criar referências.');
+      window.setTimeout(() => setSavedToast(''), 2600);
+      return;
+    }
+
+    setGeneratingAutoRefs(true);
+    try {
+      const osmIntersections = await fetchOsmRoadIntersectionsAlongTrack(trackForAuto).catch(
+        () => []
+      );
+      const res = generateAutoReferencesFromRoute(trackForAuto, tulipas, {
+        speedMode,
+        avgSpeedKmh: tAvg,
+        avgSpeedKmhB: tAvgB,
+        avgSpeedKmhC: tAvgC,
+        defaultStageName: availableStages[0] || DEFAULT_STAGE_FALLBACK,
+        osmIntersections,
+      });
+
+      setTulipas(res.tulipas);
+      setOdoKm(res.totalRouteKm);
+      setShowAutoPcPopover(false);
+      setSavedToast(
+        `🪄 ${res.generatedCount} referências geradas (${res.totalRouteKm.toFixed(3)} km)${
+          res.osmIntersectionsUsed > 0
+            ? ` · ${res.osmIntersectionsUsed} cruzamento(s) OSM`
+            : ' · Geometria WGS-84'
+        }!`
+      );
+      window.setTimeout(() => setSavedToast(''), 3400);
+    } finally {
+      setGeneratingAutoRefs(false);
+    }
   };
 
   const handleAddTeam = (e: React.FormEvent) => {
@@ -2626,6 +2679,8 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                       type="button"
                       onClick={() => {
                         setGpsRunning(false);
+                        setRoutePointMenu(null);
+                        setTappedCoord(null);
                         setSurveyStageMode('trace_route');
                       }}
                       className={`min-h-[38px] px-2.5 rounded-xl text-[11px] font-black uppercase tracking-wide flex items-center justify-center gap-1.5 border transition ${
@@ -2641,6 +2696,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                       type="button"
                       onClick={() => {
                         setGpsRunning(false);
+                        setRoutePointMenu(null);
                         setSurveyStageMode('place_refs');
                         setTapMapToPlace(true);
                       }}
@@ -2700,7 +2756,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   ) : (
                     <div className="px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)] flex items-center justify-between gap-2">
                       <span className="truncate">
-                        Toque em qualquer ponto branco ou trecho da linha azul para vincular Tulipa ou PC (suporta laços).
+                        Toque na linha azul ou ponto branco para colocar Tulipa/PC, ou toque numa referência existente para editar.
                       </span>
                       {tappedRouteAnchor && (
                         <span className="shrink-0 font-mono font-black text-amber-300">
@@ -2711,6 +2767,160 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   )}
                 </div>
               </div>
+
+              {/* Menu Compacto Flutuante no Ponto Selecionado (Modo 2: Colocar Tulipas & PCs) */}
+              {routePointMenu && surveyStageMode === 'place_refs' && !gpsRunning && (
+                (() => {
+                  const mapW = mapContainerRef.current?.clientWidth ?? 360;
+                  const mapH = mapContainerRef.current?.clientHeight ?? 480;
+                  const menuW = 248;
+                  const estMenuH =
+                    (routePointMenu.passages.length > 1 ? 76 : 0) +
+                    (routePointMenu.whiteVertexIdx !== null ? 185 : 145);
+                  const leftPx = Math.max(10, Math.min(mapW - menuW - 10, Math.round(routePointMenu.x - menuW / 2)));
+                  const preferAbove = routePointMenu.y > mapH * 0.56;
+                  const topPx = preferAbove
+                    ? Math.max(120, Math.round(routePointMenu.y - estMenuH - 14))
+                    : Math.max(120, Math.min(mapH - estMenuH - 10, Math.round(routePointMenu.y + 14)));
+                  const selectedPass =
+                    routePointMenu.passages[routePointMenu.selectedPassIdx] ??
+                    routePointMenu.passages[0] ??
+                    null;
+
+                  return (
+                    <div
+                      style={{ left: `${leftPx}px`, top: `${topPx}px`, width: `${menuW}px` }}
+                      className="absolute z-30 rounded-2xl bg-[var(--bg-surface)]/96 backdrop-blur-md border border-[var(--border-strong)] shadow-2xl p-2.5 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-color)] pb-1.5">
+                        <span className="font-mono text-[11px] font-black text-amber-300 truncate">
+                          {selectedPass
+                            ? `KM ${selectedPass.km.toFixed(3)}`
+                            : `${routePointMenu.lat.toFixed(5)}, ${routePointMenu.lon.toFixed(5)}`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRoutePointMenu(null);
+                            setTappedCoord(null);
+                          }}
+                          className="p-0.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {routePointMenu.passages.length > 1 && (
+                        <div className="space-y-1">
+                          <div className="text-[9px] font-black uppercase text-[var(--text-secondary)]">
+                            Laço detectado · Escolha a passagem:
+                          </div>
+                          <div className="grid grid-cols-2 gap-1">
+                            {routePointMenu.passages.map((pass, pIdx) => {
+                              const activePass = routePointMenu.selectedPassIdx === pIdx;
+                              return (
+                                <button
+                                  key={`${pass.segIdx}-${pass.passNumber}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setTappedCoord({ lat: pass.projLat, lon: pass.projLon });
+                                    setTappedRouteAnchor(pass);
+                                    setRoutePointMenu((curr) =>
+                                      curr ? { ...curr, selectedPassIdx: pIdx } : null
+                                    );
+                                  }}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-black border text-left truncate ${
+                                    activePass
+                                      ? 'bg-amber-400 text-zinc-950 border-amber-300'
+                                      : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-color)]'
+                                  }`}
+                                >
+                                  {pass.passNumber}ª Pass · {pass.km.toFixed(2)}km
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-col gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const chosen = selectedPass;
+                            const targetCoord = chosen
+                              ? { lat: chosen.projLat, lon: chosen.projLon }
+                              : { lat: routePointMenu.lat, lon: routePointMenu.lon };
+                            setTappedCoord(targetCoord);
+                            setTappedRouteAnchor(chosen);
+                            setRoutePointMenu(null);
+                            setEditingTulipaIdx(null);
+                            setShowComposerModal(true);
+                          }}
+                          className="w-full min-h-[36px] px-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-black flex items-center gap-1.5 shadow-sm"
+                        >
+                          <MapPin className="w-3.5 h-3.5 shrink-0" />
+                          <span>Colocar Tulipa Aqui</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const chosen = selectedPass;
+                            const targetCoord = chosen
+                              ? { lat: chosen.projLat, lon: chosen.projLon }
+                              : { lat: routePointMenu.lat, lon: routePointMenu.lon };
+                            const number = pcs.length + 1;
+                            setRoutePointMenu(null);
+                            insertQuickTulipa('straight', undefined, undefined, {
+                              type: tType === 'N' ? 'V' : tType,
+                              notes: `PC Secreto ${number}`,
+                              isPc: true,
+                              isHiddenSecretPc: true,
+                              pcStageName: availableStages[0] || DEFAULT_STAGE_FALLBACK,
+                              pcRadiusM: 15,
+                              pcLineAngleDeg: 0,
+                              anchorOverride: chosen,
+                              coordOverride: targetCoord,
+                            });
+                          }}
+                          className="w-full min-h-[36px] px-2.5 rounded-xl bg-[#DC2626] hover:bg-red-500 text-white text-xs font-black flex items-center gap-1.5 shadow-sm"
+                        >
+                          <Flag className="w-3.5 h-3.5 shrink-0" />
+                          <span>Colocar PC Secreto Aqui</span>
+                        </button>
+
+                        {routePointMenu.whiteVertexIdx !== null && getBaseTrackForEdit().length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const vIdx = routePointMenu.whiteVertexIdx;
+                              const baseTrack = getBaseTrackForEdit();
+                              if (vIdx !== null && baseTrack[vIdx]) {
+                                const oldPt = baseTrack[vIdx];
+                                pinnedHandleKeysRef.current.delete(
+                                  `${oldPt.lat.toFixed(5)},${oldPt.lon.toFixed(5)}`
+                                );
+                                const nextTrack = baseTrack.filter((_, ti) => ti !== vIdx);
+                                applyTrackReshapeAndCascade(nextTrack, tulipas, undefined, {
+                                  atIdx: vIdx,
+                                  delta: -1,
+                                });
+                              }
+                              setRoutePointMenu(null);
+                              setTappedCoord(null);
+                            }}
+                            className="w-full min-h-[34px] px-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 text-xs font-black flex items-center gap-1.5"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Remover Ponto</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()
+              )}
             </div>
 
             {/* PAINEL DIREITO: Livro de Bordo Vivo em Tempo Real */}
@@ -2757,6 +2967,19 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   >
                     <Zap className="w-3 h-3" />
                     <span>PCs Auto</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={generatingAutoRefs}
+                    onClick={() => {
+                      void handleGenerateAutoReferences();
+                    }}
+                    className="px-2 py-1 rounded-lg text-[10px] font-black uppercase border bg-amber-400/15 text-amber-300 border-amber-400/45 hover:bg-amber-400/25 flex items-center gap-1 transition disabled:opacity-50"
+                    title="Detectar curvas e cruzamentos na linha azul e gerar planilha completa"
+                  >
+                    {generatingAutoRefs && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>{generatingAutoRefs ? 'Gerando...' : '🪄 Criar Referências'}</span>
                   </button>
                 </div>
 
@@ -2857,8 +3080,8 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                     return (
                       <div className="p-6 text-center text-xs text-[var(--text-secondary)] rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
                         {roadbookFilter === 'pcs'
-                          ? 'Nenhum PC marcado ainda. Use + PC ou marque "É Posto de Controle (PC)" dentro de qualquer referência.'
-                          : 'Nenhuma referência inserida. Use os botões abaixo ou toque no mapa para montar a planilha.'}
+                          ? 'Nenhum PC marcado ainda. No modo "2. Colocar Tulipas & PCs", toque na linha azul ou use ⚡ PCs Auto.'
+                          : 'Nenhuma referência inserida. Trace a linha azul no modo 1 e toque sobre ela no modo 2 para colocar tulipas ou PCs.'}
                       </div>
                     );
                   }
@@ -3124,33 +3347,6 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   });
                 })()}
               </div>
-            </div>
-          </div>
-
-          {/* BARRA INFERIOR COMPACTA: 2 BOTÕES */}
-          <div className="shrink-0 bg-[var(--bg-surface)] border-t border-[var(--border-color)] p-1.5 sm:p-2">
-            <div className="mx-auto max-w-4xl grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingTulipaIdx(null);
-                  setShowComposerModal(true);
-                }}
-                className="py-2.5 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-sm font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shadow active:scale-[0.99] transition"
-              >
-                <Plus className="w-4 h-4 shrink-0" /> + TULIPA / REF
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setPcSecretHidden(true);
-                  setShowPcModal(true);
-                }}
-                className="py-2.5 px-3 rounded-xl bg-[#E10600] hover:bg-[#FF1A14] text-white text-sm font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shadow active:scale-[0.99] transition"
-              >
-                <Flag className="w-4 h-4 shrink-0" /> + PC SECRETO
-              </button>
             </div>
           </div>
         </div>
@@ -3601,252 +3797,30 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           setShowComposerModal(false);
           setEditingTulipaIdx(null);
         }}
+        onDelete={
+          editingTulipaIdx !== null
+            ? () => {
+                const targetIdx = editingTulipaIdx;
+                setTulipas((curr) =>
+                  calculateRoadbookIdealTimes(
+                    curr.filter((_, i) => i !== targetIdx),
+                    speedMode
+                  )
+                );
+                setShowComposerModal(false);
+                setEditingTulipaIdx(null);
+                setTappedCoord(null);
+                setSavedToast('Referência removida da planilha.');
+                window.setTimeout(() => setSavedToast(''), 1800);
+              }
+            : undefined
+        }
         onClose={() => {
           setShowComposerModal(false);
           setEditingTulipaIdx(null);
+          setTappedCoord(null);
         }}
       />
-
-      {/* Modal + PC Unificado */}
-      {showPcModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-          <div className="w-full max-w-sm max-h-[92dvh] flex flex-col overflow-hidden bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-strong)] rounded-t-2xl sm:rounded-2xl shadow-2xl">
-            <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-[var(--border-color)]">
-              <h4 className="text-sm font-black uppercase text-[var(--text-primary)] flex items-center gap-1.5">
-                <MapPin className="w-4 h-4 text-rose-400" /> Marcar PC {pcs.length + 1} na Planilha
-              </h4>
-              <button
-                type="button"
-                onClick={() => setShowPcModal(false)}
-                className="p-2 text-[var(--text-secondary)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
-              <div className="text-xs font-mono text-amber-300 bg-[var(--bg-card)] p-2.5 rounded-xl border border-[var(--border-color)]">
-                KM: {effectiveModalInsertKm.toFixed(3)} · Tempo Ideal:{' '}
-                {formatIdealSingleHourCentisMs(
-                  computeSurveyPcIdealTimeMs(tulipas, effectiveModalInsertKm)
-                )}
-                {cursorProjection?.isMidRouteInsertion && (
-                  <div className="text-[10px] font-sans font-bold text-emerald-400 mt-0.5">
-                    ✓ Inserção cronológica no meio da rota (sem puxar o final)
-                  </div>
-                )}
-                <div className="text-[10px] text-[var(--text-secondary)] mt-0.5">
-                  Coord: {activeInsertCoord.lat.toFixed(5)}, {activeInsertCoord.lon.toFixed(5)}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
-                    Etapa
-                  </label>
-                  <select
-                    value={pcStage}
-                    onChange={(e) => setPcStage(e.target.value)}
-                    className="w-full min-h-[44px] px-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
-                  >
-                    {availableStages.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
-                    Raio (metros)
-                  </label>
-                  <input
-                    type="number"
-                    value={pcRadius}
-                    onChange={(e) => setPcRadius(Number(e.target.value) || 15)}
-                    className="w-full min-h-[44px] px-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono text-[var(--text-primary)]"
-                  />
-                </div>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] font-bold uppercase text-[var(--text-secondary)]">
-                  <span>Ângulo da Linha Vermelha</span>
-                  <span className="font-mono text-rose-300">{pcLineAngleDeg}°</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setPcLineAngleDeg((d) => Math.max(-90, d - 15))}
-                    className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-black"
-                  >
-                    -15°
-                  </button>
-                  <input
-                    type="range"
-                    min={-90}
-                    max={90}
-                    step={5}
-                    value={pcLineAngleDeg}
-                    onChange={(e) => setPcLineAngleDeg(Number(e.target.value))}
-                    className="flex-1 accent-rose-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setPcLineAngleDeg((d) => Math.min(90, d + 15))}
-                    className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-black"
-                  >
-                    +15°
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPcLineAngleDeg(0)}
-                    className="min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[10px] font-bold text-amber-300"
-                  >
-                    Auto
-                  </button>
-                </div>
-              </div>
-
-              <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)] cursor-pointer">
-                <span>Ocultar no Livro Impresso e Digital (PC Secreto)</span>
-                <input
-                  type="checkbox"
-                  checked={pcSecretHidden}
-                  onChange={(e) => setPcSecretHidden(e.target.checked)}
-                  className="w-4 h-4 accent-red-500 shrink-0"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)] cursor-pointer">
-                <span>PC descartável</span>
-                <input
-                  type="checkbox"
-                  checked={pcDiscardable}
-                  onChange={(e) => setPcDiscardable(e.target.checked)}
-                  className="w-4 h-4 accent-amber-400 shrink-0"
-                />
-              </label>
-            </div>
-
-            <div className="shrink-0 px-4 py-3 border-t border-[var(--border-color)]">
-              <button
-                type="button"
-                onClick={handleAddPc}
-                className="w-full min-h-[46px] rounded-xl bg-[#E10600] hover:bg-[#FF1A14] text-xs font-black uppercase text-white"
-              >
-                Gravar PC {pcs.length + 1} na Planilha
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Seletor de Passagem em Laço (1ª Passagem vs 2ª Passagem) */}
-      {loopPassPicker && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-          <div className="w-full max-w-md rounded-t-2xl sm:rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-color)]">
-              <div>
-                <h4 className="text-sm font-black uppercase text-amber-300 flex items-center gap-1.5">
-                  <Route className="w-4 h-4" /> Laço Detectado na Rota
-                </h4>
-                <p className="text-[11px] text-[var(--text-secondary)]">
-                  A linha azul passa {loopPassPicker.passages.length} vezes por este ponto. Escolha a passagem exata:
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLoopPassPicker(null)}
-                className="p-2 text-[var(--text-secondary)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-2.5">
-              {loopPassPicker.passages.map((pass, pIdx) => {
-                const isSelected = loopPassPicker.selectedPassIdx === pIdx;
-                const estTime = formatIdealSingleHourCentisMs(
-                  computeSurveyPcIdealTimeMs(tulipas, pass.km, 'A')
-                );
-                return (
-                  <button
-                    key={`${pass.segIdx}-${pass.passNumber}`}
-                    type="button"
-                    onClick={() =>
-                      setLoopPassPicker((curr) =>
-                        curr ? { ...curr, selectedPassIdx: pIdx } : null
-                      )
-                    }
-                    className={`w-full rounded-xl border p-3 text-left transition flex items-center justify-between gap-2 ${
-                      isSelected
-                        ? 'border-amber-400 bg-amber-400/15 ring-1 ring-amber-400/60'
-                        : 'border-[var(--border-color)] bg-[var(--bg-card)] hover:border-[var(--border-strong)]'
-                    }`}
-                  >
-                    <div>
-                      <div className="text-xs font-black uppercase text-[var(--text-primary)]">
-                        {pass.passNumber}ª Passagem · KM {pass.km.toFixed(3)}
-                      </div>
-                      <div className="text-[10px] font-mono text-[var(--text-secondary)] mt-0.5">
-                        Segmento #{pass.segIdx + 1} · Ideal A est.: {estTime}
-                      </div>
-                    </div>
-                    <span
-                      className={`px-2 py-1 rounded-lg font-mono text-[10px] font-black uppercase ${
-                        isSelected
-                          ? 'bg-amber-400 text-zinc-950'
-                          : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {isSelected ? 'Selecionada' : 'Escolher'}
-                    </span>
-                  </button>
-                );
-              })}
-
-              <div className="grid grid-cols-2 gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const chosen =
-                      loopPassPicker.passages[loopPassPicker.selectedPassIdx] ??
-                      loopPassPicker.passages[0];
-                    setLoopPassPicker(null);
-                    if (!chosen) return;
-                    setTappedCoord({ lat: chosen.projLat, lon: chosen.projLon });
-                    setTappedRouteAnchor(chosen);
-                    setEditingTulipaIdx(null);
-                    setShowComposerModal(true);
-                  }}
-                  className="min-h-[44px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-black uppercase flex items-center justify-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" /> Tulipa / Ref
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const chosen =
-                      loopPassPicker.passages[loopPassPicker.selectedPassIdx] ??
-                      loopPassPicker.passages[0];
-                    setLoopPassPicker(null);
-                    if (!chosen) return;
-                    setTappedCoord({ lat: chosen.projLat, lon: chosen.projLon });
-                    setTappedRouteAnchor(chosen);
-                    setPcSecretHidden(true);
-                    setShowPcModal(true);
-                  }}
-                  className="min-h-[44px] px-3 rounded-xl bg-[#E10600] hover:bg-[#FF1A14] text-white text-xs font-black uppercase flex items-center justify-center gap-1.5"
-                >
-                  <Flag className="w-4 h-4" /> PC Secreto
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
