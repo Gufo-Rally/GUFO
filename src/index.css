@@ -1,0 +1,867 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: var(--ps-font-display, "Barlow Condensed", sans-serif);
+  --font-sans: var(--ps-font-sans, "Plus Jakarta Sans", system-ui, -apple-system, sans-serif);
+  --font-mono: var(--ps-font-mono, "JetBrains Mono", ui-monospace, SFMono-Regular, monospace);
+}
+
+:root,
+[data-theme="carbono_dark"] {
+  color-scheme: dark;
+  --ps-bg: #090A0D;
+  --ps-surface: #111318;
+  --ps-card: #181B22;
+  --ps-card-deep: #06070A;
+  --ps-header: rgba(9, 10, 13, 0.96);
+  --ps-border: rgba(255, 255, 255, 0.09);
+  --ps-border-strong: rgba(255, 255, 255, 0.18);
+  --ps-text: #F4F4F5;
+  --ps-muted: #A1A1AA;
+  --ps-accent: #E10600;
+  --ps-accent-2: #FF2A2A;
+  --ps-accent-soft: rgba(225, 6, 0, 0.16);
+  --ps-accent-text: #FFFFFF;
+  --ps-amber: #FBBF24;
+  --ps-emerald: #10B981;
+  --ps-danger: #FF3B30;
+  --ps-font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --ps-font-display: "Barlow Condensed", sans-serif;
+  --ps-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --ps-drawing-filter: invert(1) hue-rotate(180deg) contrast(1.25);
+  /* Unified semantic theme tokens mapped to active theme */
+  --bg-app: var(--ps-bg);
+  --bg-surface: var(--ps-surface);
+  --bg-card: var(--ps-card);
+  --bg-elevated: var(--ps-card-deep);
+  --text-primary: var(--ps-text);
+  --text-secondary: var(--ps-muted);
+  --border-color: var(--ps-border);
+  --border-strong: var(--ps-border-strong);
+  --accent-primary: var(--ps-accent);
+}
+
+/* Scoped Daylight Profile (for PitStop Navegador Dia - Sol Forte) */
+.ps-daylight-surface {
+  color-scheme: light;
+  --ps-bg: #F3F5F7;
+  --ps-surface: #FFFFFF;
+  --ps-card: #FFFFFF;
+  --ps-card-deep: #E8ECF1;
+  --ps-header: rgba(255, 255, 255, 0.98);
+  --ps-border: rgba(15, 23, 42, 0.16);
+  --ps-border-strong: rgba(15, 23, 42, 0.30);
+  --ps-text: #090A0D;
+  --ps-muted: #475569;
+  --ps-accent: #C8102E;
+  --ps-accent-2: #9E0B22;
+  --ps-accent-soft: rgba(200, 16, 46, 0.10);
+  --ps-accent-text: #FFFFFF;
+  --ps-amber: #B45309;
+  --ps-emerald: #047857;
+  --ps-danger: #B91C1C;
+  --ps-drawing-filter: none;
+  --bg-app: #F3F5F7;
+  --bg-surface: #FFFFFF;
+  --bg-card: #FFFFFF;
+  --bg-elevated: #E8ECF1;
+  --text-primary: #090A0D;
+  --text-secondary: #475569;
+  --border-color: rgba(15, 23, 42, 0.16);
+  --border-strong: rgba(15, 23, 42, 0.30);
+  --accent-primary: #C8102E;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+}
+
+/* 1. GUFO Red Light */
+[data-theme="gufo_red_light"] {
+  color-scheme: light;
+  --ps-bg: #F8FAFC;
+  --ps-surface: #FFFFFF;
+  --ps-card: #FFFFFF;
+  --ps-card-deep: #F1F5F9;
+  --ps-header: rgba(255, 255, 255, 0.98);
+  --ps-border: #E2E8F0;
+  --ps-border-strong: #CBD5E1;
+  --ps-text: #0F172A;
+  --ps-muted: #475569;
+  --ps-accent: #DC2626;
+  --ps-accent-2: #B91C1C;
+  --ps-accent-soft: rgba(220, 38, 38, 0.10);
+  --ps-accent-text: #FFFFFF;
+  --ps-amber: #B45309;
+  --ps-emerald: #047857;
+  --ps-danger: #B91C1C;
+  --ps-font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --ps-font-display: "Barlow Condensed", sans-serif;
+  --ps-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --ps-drawing-filter: none;
+}
+
+/* 2. Branco Puro (Dia) */
+[data-theme="branco_puro"] {
+  color-scheme: light;
+  --ps-bg: #FFFFFF;
+  --ps-surface: #F8FAFC;
+  --ps-card: #FFFFFF;
+  --ps-card-deep: #EEF2F6;
+  --ps-header: rgba(255, 255, 255, 0.98);
+  --ps-border: #E2E8F0;
+  --ps-border-strong: #CBD5E1;
+  --ps-text: #0F172A;
+  --ps-muted: #475569;
+  --ps-accent: #0F172A;
+  --ps-accent-2: #334155;
+  --ps-accent-soft: rgba(15, 23, 42, 0.08);
+  --ps-accent-text: #FFFFFF;
+  --ps-amber: #B45309;
+  --ps-emerald: #047857;
+  --ps-danger: #B91C1C;
+  --ps-font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --ps-font-display: "Barlow Condensed", sans-serif;
+  --ps-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --ps-drawing-filter: none;
+}
+
+/* 3. Gelo Profissional */
+[data-theme="gelo_profissional"] {
+  color-scheme: light;
+  --ps-bg: #F1F5F9;
+  --ps-surface: #FFFFFF;
+  --ps-card: #FFFFFF;
+  --ps-card-deep: #E2E8F0;
+  --ps-header: rgba(255, 255, 255, 0.97);
+  --ps-border: #CBD5E1;
+  --ps-border-strong: #94A3B8;
+  --ps-text: #0F172A;
+  --ps-muted: #475569;
+  --ps-accent: #0284C7;
+  --ps-accent-2: #0369A1;
+  --ps-accent-soft: rgba(2, 132, 199, 0.10);
+  --ps-accent-text: #FFFFFF;
+  --ps-amber: #B45309;
+  --ps-emerald: #047857;
+  --ps-danger: #B91C1C;
+  --ps-font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --ps-font-display: "Barlow Condensed", sans-serif;
+  --ps-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --ps-drawing-filter: none;
+}
+
+/* 4. Aston British */
+[data-theme="aston_british"] {
+  color-scheme: dark;
+  --ps-bg: #002918;
+  --ps-surface: #003A22;
+  --ps-card: #064E3B;
+  --ps-card-deep: #001B10;
+  --ps-header: rgba(0, 41, 24, 0.97);
+  --ps-border: rgba(163, 230, 53, 0.22);
+  --ps-border-strong: rgba(163, 230, 53, 0.42);
+  --ps-text: #ECFDF5;
+  --ps-muted: #9AD3B6;
+  --ps-accent: #A3E635;
+  --ps-accent-2: #84CC16;
+  --ps-accent-soft: rgba(163, 230, 53, 0.16);
+  --ps-accent-text: #052E16;
+  --ps-amber: #FACC15;
+  --ps-emerald: #A3E635;
+  --ps-danger: #F87171;
+  --ps-font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --ps-font-display: "Barlow Condensed", sans-serif;
+  --ps-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --ps-drawing-filter: invert(1) hue-rotate(180deg) contrast(1.2);
+}
+
+/* 5. Porsche GT */
+[data-theme="porsche_gt"] {
+  color-scheme: dark;
+  --ps-bg: #121215;
+  --ps-surface: #18181B;
+  --ps-card: #27272A;
+  --ps-card-deep: #09090B;
+  --ps-header: rgba(18, 18, 21, 0.97);
+  --ps-border: rgba(244, 244, 245, 0.12);
+  --ps-border-strong: rgba(245, 158, 11, 0.35);
+  --ps-text: #FAFAFA;
+  --ps-muted: #A1A1AA;
+  --ps-accent: #EF4444;
+  --ps-accent-2: #DC2626;
+  --ps-accent-soft: rgba(239, 68, 68, 0.16);
+  --ps-accent-text: #FFFFFF;
+  --ps-amber: #F59E0B;
+  --ps-emerald: #22C55E;
+  --ps-danger: #EF4444;
+  --ps-font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --ps-font-display: "Barlow Condensed", sans-serif;
+  --ps-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --ps-drawing-filter: invert(1) hue-rotate(180deg) contrast(1.22);
+}
+
+/* 6. Castrol Racing */
+[data-theme="castrol_racing"] {
+  color-scheme: light;
+  --ps-bg: #F4F7F5;
+  --ps-surface: #FFFFFF;
+  --ps-card: #FFFFFF;
+  --ps-card-deep: #E8EFEA;
+  --ps-header: rgba(255, 255, 255, 0.98);
+  --ps-border: #D4E0D8;
+  --ps-border-strong: #A8BEB0;
+  --ps-text: #090A0D;
+  --ps-muted: #3F4D44;
+  --ps-accent: #16A34A;
+  --ps-accent-2: #DC2626;
+  --ps-accent-soft: rgba(22, 163, 74, 0.11);
+  --ps-accent-text: #FFFFFF;
+  --ps-amber: #B45309;
+  --ps-emerald: #15803D;
+  --ps-danger: #DC2626;
+  --ps-font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --ps-font-display: "Barlow Condensed", sans-serif;
+  --ps-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --ps-drawing-filter: none;
+}
+
+/* 8. Azul Noturno */
+[data-theme="azul_noturno"] {
+  color-scheme: dark;
+  --ps-bg: #0B1120;
+  --ps-surface: #0F172A;
+  --ps-card: #1E293B;
+  --ps-card-deep: #060A14;
+  --ps-header: rgba(11, 17, 32, 0.97);
+  --ps-border: rgba(56, 189, 248, 0.20);
+  --ps-border-strong: rgba(56, 189, 248, 0.38);
+  --ps-text: #F0F7FF;
+  --ps-muted: #94A3B8;
+  --ps-accent: #38BDF8;
+  --ps-accent-2: #0EA5E9;
+  --ps-accent-soft: rgba(56, 189, 248, 0.16);
+  --ps-accent-text: #04101D;
+  --ps-amber: #FBBF24;
+  --ps-emerald: #34D399;
+  --ps-danger: #F87171;
+  --ps-font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --ps-font-display: "Barlow Condensed", sans-serif;
+  --ps-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --ps-drawing-filter: invert(1) hue-rotate(180deg) contrast(1.22);
+}
+
+/* 9. Neon Racing (Preto + Verde Esmeralda Limpo) */
+[data-theme="neon_racing"] {
+  color-scheme: dark;
+  --ps-bg: #050505;
+  --ps-surface: #0A0D0C;
+  --ps-card: #111715;
+  --ps-card-deep: #020303;
+  --ps-header: rgba(5, 5, 5, 0.98);
+  --ps-border: rgba(16, 185, 129, 0.22);
+  --ps-border-strong: rgba(16, 185, 129, 0.45);
+  --ps-text: #ECFDF5;
+  --ps-muted: #86BFA6;
+  --ps-accent: #10B981;
+  --ps-accent-2: #059669;
+  --ps-accent-soft: rgba(16, 185, 129, 0.16);
+  --ps-accent-text: #02140D;
+  --ps-amber: #FBBF24;
+  --ps-emerald: #10B981;
+  --ps-danger: #EF4444;
+  --ps-font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --ps-font-display: "Barlow Condensed", sans-serif;
+  --ps-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --ps-drawing-filter: invert(1) hue-rotate(180deg) contrast(1.24);
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--ps-font-sans);
+    -webkit-tap-highlight-color: transparent;
+    background-color: var(--ps-bg);
+    color: var(--ps-text);
+    overflow-x: hidden;
+  }
+
+  h1, h2, .font-display-heading {
+    text-wrap: balance;
+  }
+
+  button,
+  [role="button"],
+  a,
+  select,
+  input {
+    touch-action: manipulation;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    transition:
+      transform 65ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 80ms ease,
+      border-color 80ms ease,
+      opacity 80ms ease;
+  }
+
+  button:not(:disabled):active {
+    transform: scale(0.985);
+  }
+}
+
+.tabular-nums,
+.font-mono,
+.font-display,
+input[type="number"],
+input[type="time"],
+input[type="date"] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Regra de legibilidade numérica para temas XL (extra-negrito e destaque nos mostradores) */
+[data-theme$="_xl"] .tabular-nums,
+[data-theme$="_xl"] .font-mono,
+[data-theme$="_xl"] .font-display {
+  font-weight: 800;
+}
+
+[data-theme$="_xl"] .text-4xl.tabular-nums,
+[data-theme$="_xl"] .text-5xl.tabular-nums,
+[data-theme$="_xl"] .text-6xl.tabular-nums,
+[data-theme$="_xl"] .text-7xl.tabular-nums,
+[data-theme$="_xl"] .tabular-nums .text-4xl,
+[data-theme$="_xl"] .tabular-nums .text-5xl,
+[data-theme$="_xl"] .tabular-nums .text-6xl,
+[data-theme$="_xl"] .tabular-nums .text-7xl {
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+html,
+body,
+#root {
+  min-height: 100dvh;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+body.pitstop-map-fullscreen header,
+body.pitstop-map-fullscreen footer {
+  display: none !important;
+}
+
+.pitstop-leaflet-dark-tiles .leaflet-tile-pane {
+  filter: invert(93%) hue-rotate(180deg) brightness(95%) contrast(94%) saturate(85%);
+}
+
+/* Hide visible scrollbars on Planilha while keeping touch & wheel scroll fluid */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Clean Motorsport Surfaces & Typography Helpers */
+.ps-surface {
+  background-color: var(--ps-surface);
+  border-color: var(--ps-border);
+  color: var(--ps-text);
+}
+
+.ps-card {
+  background-color: var(--ps-card);
+  border-color: var(--ps-border);
+  color: var(--ps-text);
+}
+
+.ps-card-deep {
+  background-color: var(--ps-card-deep);
+  border-color: var(--ps-border);
+  color: var(--ps-text);
+}
+
+.ps-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ps-muted);
+}
+
+[data-theme$="_xl"] .ps-label {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* Realce Neon sutil e limpo para Neon Racing (verde-esmeralda) */
+[data-theme="neon_racing"] :is(.pitstop-btn-red, .rally-btn-red, .rally-btn-orange, .pitstop-btn-blue) {
+  box-shadow: 0 0 16px -4px color-mix(in srgb, var(--ps-accent) 55%, transparent);
+}
+
+/* Theme-Aware Motorsport Canvas + Subtle Carbon Texture */
+.bg-rally-asphalt {
+  background-color: var(--ps-bg);
+  background-image:
+    radial-gradient(ellipse 85% 42% at 50% 0%, var(--ps-accent-soft), transparent 62%),
+    repeating-linear-gradient(
+      45deg,
+      rgba(192, 196, 201, 0.014) 0px,
+      rgba(192, 196, 201, 0.014) 2px,
+      transparent 2px,
+      transparent 8px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.008) 0px,
+      rgba(255, 255, 255, 0.008) 2px,
+      transparent 2px,
+      transparent 8px
+    );
+}
+
+/* Subtle checkered racing corner texture */
+.bg-rally-checkered {
+  background-image:
+    linear-gradient(45deg, rgba(192, 196, 201, 0.06) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(192, 196, 201, 0.06) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(192, 196, 201, 0.06) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(192, 196, 201, 0.06) 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+/* PitStop Sports Checkered Flag Racing Streak */
+.pitstop-racing-line,
+.rally-track-stripe {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--ps-bg);
+  background-image: url('./assets/pitstop-flag-streak.webp');
+  background-size: 100% 100%;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.pitstop-racing-line::before,
+.rally-track-stripe::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.22) 48%,
+    transparent 68%
+  );
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+
+.pitstop-racing-line::after,
+.rally-track-stripe::after {
+  content: none;
+}
+
+/* Primary Theme-Aware Motorsport CTA (Cor sólida harmônica sem misturas de ciano/vermelho) */
+.pitstop-btn-red,
+.rally-btn-red,
+.rally-btn-orange,
+.pitstop-btn-blue {
+  background-color: var(--ps-accent);
+  border: 1px solid color-mix(in srgb, var(--ps-accent) 78%, #000000);
+  color: var(--ps-accent-text);
+  box-shadow: 0 4px 14px -4px color-mix(in srgb, var(--ps-accent) 42%, transparent);
+}
+.pitstop-btn-red:hover:not(:disabled),
+.rally-btn-red:hover:not(:disabled),
+.rally-btn-orange:hover:not(:disabled),
+.pitstop-btn-blue:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.pitstop-btn-red:disabled,
+.rally-btn-red:disabled,
+.rally-btn-orange:disabled,
+.pitstop-btn-blue:disabled {
+  background-color: var(--ps-card);
+  border: 1px solid var(--ps-border);
+  color: var(--ps-muted);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* Clean Secondary Surface CTA */
+.pitstop-btn-metal {
+  background-color: var(--ps-card);
+  border: 1px solid var(--ps-border-strong);
+  color: var(--ps-text);
+  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.25);
+}
+.pitstop-btn-metal:hover:not(:disabled) {
+  border-color: var(--ps-accent);
+  filter: brightness(1.06);
+}
+
+.rally-btn-amber {
+  background: linear-gradient(180deg, #fbbf24 0%, #f59e0b 55%, #d97706 100%);
+  border: 1px solid rgba(253, 224, 71, 0.6);
+  box-shadow: 0 6px 16px -4px rgba(245, 158, 11, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.rally-btn-amber:hover:not(:disabled) {
+  background: linear-gradient(180deg, #fcd34d 0%, #fbbf24 55%, #f59e0b 100%);
+}
+
+/* Synchronized diagonal light sweep aligned with 3333.png metallic blades */
+@keyframes pitstopDiagSheen {
+  0% {
+    transform: translate3d(-75%, 25%, 0) rotate(-32deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.65;
+  }
+  65% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translate3d(85%, -25%, 0) rotate(-32deg);
+    opacity: 0;
+  }
+}
+
+@keyframes pitstopPulseGlow {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.38;
+  }
+  50% {
+    transform: scale(1.05);
+    opacity: 0.78;
+  }
+}
+
+.pitstop-diag-sheen {
+  animation: pitstopDiagSheen 5.8s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.pitstop-diag-sheen-delayed {
+  animation: pitstopDiagSheen 7.4s ease-in-out 2.1s infinite;
+  will-change: transform, opacity;
+}
+
+.pitstop-hero-glow-red {
+  background: radial-gradient(circle at 54% 48%, rgba(225, 6, 0, 0.28) 0%, rgba(255, 255, 255, 0.08) 38%, transparent 70%);
+  animation: pitstopPulseGlow 4.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* True inside-bounds elliptical radial fade so image edges dissolve 100% before hitting box boundaries */
+.pitstop-hero-mask {
+  -webkit-mask-image: radial-gradient(
+    ellipse 50% 48% at 50% 50%,
+    rgba(0, 0, 0, 1) 46%,
+    rgba(0, 0, 0, 0.72) 72%,
+    rgba(0, 0, 0, 0) 98%
+  );
+  mask-image: radial-gradient(
+    ellipse 50% 48% at 50% 50%,
+    rgba(0, 0, 0, 1) 46%,
+    rgba(0, 0, 0, 0.72) 72%,
+    rgba(0, 0, 0, 0) 98%
+  );
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+
+@keyframes pitstopSloganMetallic {
+  0% {
+    background-position: 180% 50%;
+  }
+  100% {
+    background-position: -80% 50%;
+  }
+}
+
+@keyframes pitstopSloganPulse {
+  0%, 100% {
+    filter: drop-shadow(0 0 4px color-mix(in srgb, var(--ps-accent) 22%, transparent));
+  }
+  50% {
+    filter: drop-shadow(0 0 10px color-mix(in srgb, var(--ps-accent) 55%, transparent));
+  }
+}
+
+@keyframes pitstopDividerBeam {
+  0% {
+    background-position: 200% 50%;
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    background-position: -100% 50%;
+    opacity: 0.45;
+  }
+}
+
+.pitstop-slogan-text {
+  background: linear-gradient(
+    110deg,
+    rgba(161, 161, 170, 0.78) 0%,
+    rgba(212, 212, 216, 0.88) 32%,
+    #ffffff 46%,
+    var(--ps-accent-2) 54%,
+    rgba(212, 212, 216, 0.88) 68%,
+    rgba(161, 161, 170, 0.78) 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation:
+    pitstopSloganMetallic 4.6s ease-in-out infinite,
+    pitstopSloganPulse 3.2s ease-in-out infinite;
+}
+
+[data-theme="gufo_red_light"] .pitstop-slogan-text,
+[data-theme="branco_puro"] .pitstop-slogan-text,
+[data-theme="gelo_profissional"] .pitstop-slogan-text,
+[data-theme="castrol_racing"] .pitstop-slogan-text {
+  background: linear-gradient(
+    110deg,
+    #334155 0%,
+    #0f172a 34%,
+    var(--ps-accent) 50%,
+    #0f172a 66%,
+    #334155 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.pitstop-divider-beam {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--ps-border-strong) 24%,
+    var(--ps-accent) 46%,
+    #ffffff 50%,
+    var(--ps-accent) 54%,
+    var(--ps-border-strong) 76%,
+    transparent 100%
+  );
+  background-size: 240% 100%;
+  animation: pitstopDividerBeam 3.6s ease-in-out infinite;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ps-accent) 40%, transparent);
+}
+
+.pitstop-divider-beam-right {
+  animation-direction: reverse;
+}
+
+/* Theme-Aware Minimalist Motorsport Canvas for Home Screen */
+.pitstop-home-motorsport-bg {
+  background-color: var(--bg-app, #07080a);
+  background-image:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.022) 0px,
+      rgba(255, 255, 255, 0.022) 2px,
+      transparent 2px,
+      transparent 6px
+    ),
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.012) 0px,
+      rgba(255, 255, 255, 0.012) 2px,
+      rgba(0, 0, 0, 0.34) 2px,
+      rgba(0, 0, 0, 0.34) 6px
+    );
+}
+
+:is(
+  [data-theme="gufo_red_light"],
+  [data-theme="branco_puro"],
+  [data-theme="gelo_profissional"],
+  [data-theme="castrol_racing"]
+) .pitstop-home-motorsport-bg {
+  background-color: var(--bg-app);
+  background-image:
+    radial-gradient(ellipse 85% 42% at 50% 0%, var(--ps-accent-soft), transparent 65%),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(15, 23, 42, 0.022) 0px,
+      rgba(15, 23, 42, 0.022) 2px,
+      transparent 2px,
+      transparent 7px
+    );
+}
+
+.pitstop-home-motorsport-bg .pitstop-slogan-text {
+  background: linear-gradient(
+    110deg,
+    rgba(161, 161, 170, 0.8) 0%,
+    rgba(228, 228, 231, 0.9) 32%,
+    #ffffff 46%,
+    var(--ps-accent) 54%,
+    rgba(228, 228, 231, 0.9) 68%,
+    rgba(161, 161, 170, 0.8) 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+:is(
+  [data-theme="gufo_red_light"],
+  [data-theme="branco_puro"],
+  [data-theme="gelo_profissional"],
+  [data-theme="castrol_racing"]
+) .pitstop-home-motorsport-bg .pitstop-slogan-text {
+  background: linear-gradient(
+    110deg,
+    #334155 0%,
+    #0f172a 34%,
+    var(--ps-accent) 50%,
+    #0f172a 66%,
+    #334155 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Light-Theme Contrast Boosters for subtle amber/emerald/sky/rose accents over bright backgrounds */
+:is(
+  [data-theme="gufo_red_light"],
+  [data-theme="branco_puro"],
+  [data-theme="gelo_profissional"],
+  [data-theme="castrol_racing"],
+  .ps-daylight-surface
+) :is(.text-amber-300, .text-amber-200) {
+  color: #B45309;
+}
+
+:is(
+  [data-theme="gufo_red_light"],
+  [data-theme="branco_puro"],
+  [data-theme="gelo_profissional"],
+  [data-theme="castrol_racing"],
+  .ps-daylight-surface
+) :is(.text-emerald-300, .text-emerald-400) {
+  color: #047857;
+}
+
+:is(
+  [data-theme="gufo_red_light"],
+  [data-theme="branco_puro"],
+  [data-theme="gelo_profissional"],
+  [data-theme="castrol_racing"],
+  .ps-daylight-surface
+) :is(.text-sky-300, .text-sky-400, .text-cyan-300, .text-cyan-400) {
+  color: #0369A1;
+}
+
+:is(
+  [data-theme="gufo_red_light"],
+  [data-theme="branco_puro"],
+  [data-theme="gelo_profissional"],
+  [data-theme="castrol_racing"],
+  .ps-daylight-surface
+) :is(.text-rose-300, .text-rose-400, .text-red-300, .text-red-400) {
+  color: #BE123C;
+}
+
+/* Tipografia Esportiva Metálica Cromada para "GUFO RALLY" */
+.gufo-metallic-wordmark {
+  display: inline-block;
+  font-family: "Barlow Condensed", "Chakra Petch", sans-serif;
+  font-weight: 900;
+  font-style: italic;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  line-height: 0.96;
+  padding-right: 0.08em;
+  background-image: linear-gradient(
+    180deg,
+    #FFFFFF 0%,
+    #F1F5F9 26%,
+    #94A3B8 52%,
+    #E2E8F0 74%,
+    #64748B 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 0 #090A0D) drop-shadow(0 3px 6px rgba(0, 0, 0, 0.72));
+}
+
+:is(
+  [data-theme="gufo_red_light"],
+  [data-theme="branco_puro"],
+  [data-theme="gelo_profissional"],
+  [data-theme="castrol_racing"],
+  .ps-daylight-surface
+) .gufo-metallic-wordmark {
+  background-image: linear-gradient(
+    180deg,
+    #334155 0%,
+    #0F172A 34%,
+    #475569 54%,
+    #090A0D 82%,
+    #1E293B 100%
+  );
+  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.9)) drop-shadow(0 2px 5px rgba(15, 23, 42, 0.28));
+}
+
+@keyframes finishBannerPulseGreen {
+  0%, 100% {
+    box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.85), 0 0 0 2px rgba(110, 231, 183, 0.75), 0 0 22px rgba(0, 230, 118, 0.35);
+    filter: brightness(1);
+  }
+  50% {
+    box-shadow: 0 24px 64px -10px rgba(0, 0, 0, 0.85), 0 0 0 4px rgba(255, 255, 255, 0.95), 0 0 44px rgba(0, 230, 118, 0.85);
+    filter: brightness(1.1);
+  }
+}
+
+@keyframes finishBannerPulseRed {
+  0%, 100% {
+    box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.85), 0 0 0 2px rgba(252, 165, 165, 0.75), 0 0 22px rgba(225, 6, 0, 0.4);
+    filter: brightness(1);
+  }
+  50% {
+    box-shadow: 0 24px 64px -10px rgba(0, 0, 0, 0.85), 0 0 0 4px rgba(255, 255, 255, 0.95), 0 0 44px rgba(255, 42, 42, 0.88);
+    filter: brightness(1.12);
+  }
+}
+
+.finish-modal-pulse-green {
+  animation: finishBannerPulseGreen 1.1s ease-in-out infinite;
+}
+
+.finish-modal-pulse-red {
+  animation: finishBannerPulseRed 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
