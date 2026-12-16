@@ -7,7 +7,8 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   const isGhPages = process.env.GITHUB_PAGES === 'true';
-  const basePath = isGhPages ? '/PitStop/' : '/';
+ const isGhPages = process.env.GITHUB_PAGES === 'true';
+const basePath = isGhPages ? '/GUFO/' : '/';
 
   return {
     base: basePath,
