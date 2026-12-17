@@ -1,8 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
+  Crosshair,
   EyeOff,
   Flag,
+  Map as MapIcon,
   Maximize2,
   Move,
   Pencil,
@@ -15,7 +20,9 @@ import type {
   AferMode,
   CustomTulipaVectorData,
   RaceMilestoneKind,
+  RoadbookCreatorMode,
   RoadbookTulipa,
+  StageControlKind,
   TulipaBranchKind,
   TulipaBranchPosition,
   TulipaComposition,
@@ -25,12 +32,13 @@ import type {
   TulipaStampIconId,
   TulipaStraightBranch,
 } from '../types/rally';
+import { createPitStopOfflineTileLayer } from '../utils/leafletOfflineLayer';
 
 export interface TulipaCatalogItem {
   kind: TulipaIconKind;
   label: string;
   shortLabel: string;
-  category: 'direcao' | 'bifurcacao' | 'rotatoria' | 'obstaculo';
+  category: 'direcao' | 'bifurcacao' | 'rotatoria' | 'obstaculo' | 'fia_cba';
 }
 
 export interface TulipaStampCatalogItem {
@@ -85,6 +93,12 @@ export const TULIPA_CATALOG: TulipaCatalogItem[] = [
   { kind: 'danger', label: 'Perigo (!)', shortLabel: 'Perigo !', category: 'obstaculo' },
   { kind: 'neutral', label: 'Neutro / Posto Controle', shortLabel: 'Neutro', category: 'obstaculo' },
   { kind: 'finish', label: 'Fim de Prova / Chegada', shortLabel: 'Fim', category: 'obstaculo' },
+  { kind: 'fia_ch', label: 'CH · Controle Horário (FIA)', shortLabel: 'CH', category: 'fia_cba' },
+  { kind: 'fia_ss_start', label: 'Largada Especial SS / PE', shortLabel: 'Larg. SS', category: 'fia_cba' },
+  { kind: 'fia_flying_finish', label: 'Chegada Lançada (Flying Finish)', shortLabel: 'Cheg. Lanç.', category: 'fia_cba' },
+  { kind: 'fia_stop', label: 'STOP Obrigatório (FIA)', shortLabel: 'STOP', category: 'fia_cba' },
+  { kind: 'fia_service_park', label: 'Parque de Apoio / Reagrup.', shortLabel: 'Apoio/Reag.', category: 'fia_cba' },
+  { kind: 'fia_zvc', label: 'ZVC · Vel. Controlada', shortLabel: 'ZVC', category: 'fia_cba' },
 ];
 
 export const TULIPA_STAMP_CATALOG: TulipaStampCatalogItem[] = [
@@ -177,8 +191,22 @@ export function inferTulipaIconFromRow(row?: Partial<RoadbookTulipa> | null): Tu
   if (!row) return 'straight';
   if (row.tulipaComposition?.baseSymbol) return row.tulipaComposition.baseSymbol;
   if (row.tulipaIcon) return row.tulipaIcon;
+  if (row.stageControlKind === 'ch') return 'fia_ch';
+  if (row.stageControlKind === 'ss_start') return 'fia_ss_start';
+  if (row.stageControlKind === 'flying_finish') return 'fia_flying_finish';
+  if (row.stageControlKind === 'stop') return 'fia_stop';
+  if (row.stageControlKind === 'service_park' || row.stageControlKind === 'regroup') {
+    return 'fia_service_park';
+  }
+  if (row.stageControlKind === 'zvc_start' || row.stageControlKind === 'zvc_end') {
+    return 'fia_zvc';
+  }
   if (row.type === 'N') return 'neutral';
   const txt = (row.notes || '').toUpperCase();
+  if (/FLYING\s*FINISH|CHEGADA\s*LAN[CÇ]AD/.test(txt)) return 'fia_flying_finish';
+  if (/\bCH\s*\d*[A-Z]?\b|CONTROLE\s*HOR[AÁ]RIO/.test(txt)) return 'fia_ch';
+  if (/PARQUE\s*(DE\s*)?APOIO|REAGRUPAMENTO|SERVICE\s*PARK/.test(txt)) return 'fia_service_park';
+  if (/\bZVC\b|VELOCIDADE\s*CONTROLADA/.test(txt)) return 'fia_zvc';
   if (/LARGAD|IN[IÍ]CIO/.test(txt)) return 'start';
   if (/CHEGAD|FINAL|FIM DE PROVA/.test(txt)) return 'finish';
   if (/PISTA DUPLA|CANTEIR/.test(txt)) return 'dual_carriageway';
@@ -1192,6 +1220,102 @@ function renderBaseMainSvg(icon: TulipaIconKind): React.ReactElement {
           <circle cx="18" cy="54" r="4.2" fill="#000000" />
         </>
       );
+    case 'fia_ch':
+      return (
+        <>
+          <line x1="16" y1="54" x2="16" y2="12" stroke="#000000" strokeWidth="4" strokeLinecap="round" />
+          <circle cx="16" cy="54" r="3.8" fill="#000000" />
+          {renderArrowTip(16, 10, -90)}
+          <circle cx="40" cy="27" r="14" fill="#FFFFFF" stroke="#DC2626" strokeWidth="3.2" />
+          <line x1="40" y1="27" x2="40" y2="18" stroke="#000000" strokeWidth="2.5" strokeLinecap="round" />
+          <line x1="40" y1="27" x2="47" y2="30" stroke="#000000" strokeWidth="2.5" strokeLinecap="round" />
+          <circle cx="40" cy="27" r="1.8" fill="#DC2626" />
+          <rect x="26" y="43" width="28" height="12" rx="2" fill="#DC2626" />
+          <text x="40" y="52" textAnchor="middle" fontSize="9.5" fontWeight="900" fill="#FFFFFF" fontFamily="monospace">
+            CH
+          </text>
+        </>
+      );
+    case 'fia_ss_start':
+      return (
+        <>
+          <line x1="18" y1="54" x2="18" y2="12" stroke="#000000" strokeWidth="4.4" strokeLinecap="round" />
+          <circle cx="18" cy="54" r="4.2" fill="#000000" />
+          {renderArrowTip(18, 10, -90)}
+          <rect x="25" y="13" width="28" height="18" rx="2" fill="#DC2626" stroke="#000000" strokeWidth="1.8" />
+          <text x="39" y="25.5" textAnchor="middle" fontSize="11" fontWeight="900" fill="#FFFFFF" fontFamily="monospace">
+            SS
+          </text>
+          <rect x="25" y="34" width="28" height="11" rx="2" fill="#090A0D" />
+          <text x="39" y="42.5" textAnchor="middle" fontSize="7.2" fontWeight="900" fill="#FBBF24" fontFamily="sans-serif">
+            LARGADA
+          </text>
+        </>
+      );
+    case 'fia_flying_finish':
+      return (
+        <>
+          <line x1="16" y1="54" x2="16" y2="12" stroke="#000000" strokeWidth="4.2" strokeLinecap="round" />
+          <circle cx="16" cy="54" r="4" fill="#000000" />
+          {renderArrowTip(16, 10, -90)}
+          <rect x="23" y="14" width="30" height="22" fill="#FACC15" stroke="#000000" strokeWidth="2.2" />
+          <rect x="23" y="14" width="10" height="11" fill="#DC2626" />
+          <rect x="43" y="14" width="10" height="11" fill="#DC2626" />
+          <rect x="33" y="25" width="10" height="11" fill="#DC2626" />
+          <rect x="23" y="40" width="30" height="11" rx="2" fill="#FACC15" stroke="#000000" strokeWidth="1.5" />
+          <text x="38" y="48.5" textAnchor="middle" fontSize="7.5" fontWeight="900" fill="#000000" fontFamily="monospace">
+            FF / FIM
+          </text>
+        </>
+      );
+    case 'fia_stop':
+      return (
+        <>
+          <line x1="15" y1="54" x2="15" y2="12" stroke="#000000" strokeWidth="4" strokeLinecap="round" />
+          <circle cx="15" cy="54" r="3.8" fill="#000000" />
+          {renderArrowTip(15, 10, -90)}
+          <polygon
+            points="33,15 47,15 56,24 56,38 47,47 33,47 24,38 24,24"
+            fill="#DC2626"
+            stroke="#000000"
+            strokeWidth="2.2"
+          />
+          <text x="40" y="34.5" textAnchor="middle" fontSize="9.8" fontWeight="900" fill="#FFFFFF" fontFamily="sans-serif">
+            STOP
+          </text>
+        </>
+      );
+    case 'fia_service_park':
+      return (
+        <>
+          <line x1="15" y1="54" x2="15" y2="12" stroke="#000000" strokeWidth="4" strokeLinecap="round" />
+          <circle cx="15" cy="54" r="3.8" fill="#000000" />
+          {renderArrowTip(15, 10, -90)}
+          <rect x="24" y="14" width="30" height="32" rx="4" fill="#1D4ED8" stroke="#000000" strokeWidth="2" />
+          <path d="M35,20 A5,5 0 0,0 32,29 L32,37 A2,2 0 0,0 36,37 L36,29 A5,5 0 0,0 39,20 L37,23 L35,22 Z" fill="#FFFFFF" />
+          <text x="44" y="39" textAnchor="middle" fontSize="11" fontWeight="900" fill="#FACC15" fontFamily="monospace">
+            P
+          </text>
+          <text x="39" y="54" textAnchor="middle" fontSize="7.2" fontWeight="900" fill="#1D4ED8" fontFamily="monospace">
+            APOIO/RG
+          </text>
+        </>
+      );
+    case 'fia_zvc':
+      return (
+        <>
+          <line x1="15" y1="54" x2="15" y2="12" stroke="#000000" strokeWidth="4" strokeLinecap="round" />
+          <circle cx="15" cy="54" r="3.8" fill="#000000" />
+          {renderArrowTip(15, 10, -90)}
+          <circle cx="40" cy="30" r="14.5" fill="#FFFFFF" stroke="#F97316" strokeWidth="4" />
+          <text x="40" y="33.5" textAnchor="middle" fontSize="10.5" fontWeight="900" fill="#000000" fontFamily="monospace">
+            ZVC
+          </text>
+          <text x="40" y="53" textAnchor="middle" fontSize="7.2" fontWeight="900" fill="#C2410C" fontFamily="monospace">
+            VEL.CTRL
+          </text>
+        </>
+      );
   }
 }
 
@@ -1254,84 +1378,53 @@ export function computeTulipaBranchSegment(branch: TulipaStraightBranch): {
   };
 }
 
-function renderCenteredAltForAngleMode(
-  icon: TulipaIconKind,
-  exitAngleDeg: number
-): React.ReactNode {
+export function getDefaultBranchesForIcon(icon: TulipaIconKind): TulipaStraightBranch[] {
   switch (icon) {
     case 'right':
     case 'left':
-    case 'slight_right':
-    case 'slight_left':
-    case 'sharp_right':
-    case 'sharp_left':
-      return Math.abs(exitAngleDeg) >= 12 ? (
-        <line x1="32" y1="32" x2="32" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
-      ) : null;
-    case 'fork_right':
-    case 'fork_asymmetric_right':
-      return <line x1="32" y1="32" x2="18" y2="15" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
-    case 'fork_left':
-    case 'fork_asymmetric_left':
-      return <line x1="32" y1="32" x2="46" y2="15" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
-    case 'fork_y':
-      return (
-        <>
-          <line x1="32" y1="32" x2="18" y2="15" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
-          <line x1="32" y1="32" x2="46" y2="15" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
-        </>
-      );
+      return [{ id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: 0 }];
     case 't_right':
-      return <line x1="12" y1="32" x2="32" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+      return [{ id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: -90 }];
     case 't_left':
-      return <line x1="32" y1="32" x2="52" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+      return [{ id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: 90 }];
     case 't_both':
     case 'crossroads':
-      return <line x1="12" y1="32" x2="52" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+      return [
+        { id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: -90 },
+        { id: 'base_br_1', kind: 'alt', position: 'cross', angleDeg: 90 },
+      ];
     case 'crossroads_x':
-      return <line x1="14" y1="50" x2="50" y2="14" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+      return [
+        { id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: -135 },
+        { id: 'base_br_1', kind: 'alt', position: 'cross', angleDeg: 45 },
+      ];
     case 'cross_right':
-      return (
-        <>
-          <line x1="12" y1="32" x2="32" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
-          <line x1="32" y1="32" x2="32" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
-        </>
-      );
+      return [
+        { id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: -90 },
+        { id: 'base_br_1', kind: 'alt', position: 'cross', angleDeg: 0 },
+      ];
     case 'cross_left':
-      return (
-        <>
-          <line x1="52" y1="32" x2="32" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
-          <line x1="32" y1="32" x2="32" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
-        </>
-      );
+      return [
+        { id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: 90 },
+        { id: 'base_br_1', kind: 'alt', position: 'cross', angleDeg: 0 },
+      ];
+    case 'fork_right':
+    case 'fork_asymmetric_right':
+      return [{ id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: -45 }];
+    case 'fork_left':
+    case 'fork_asymmetric_left':
+      return [{ id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: 45 }];
+    case 'fork_y':
+      return [
+        { id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: -45 },
+        { id: 'base_br_1', kind: 'alt', position: 'cross', angleDeg: 45 },
+      ];
     case 'secondary_right':
-      return (
-        <line
-          x1="32"
-          y1="32"
-          x2="54"
-          y2="32"
-          stroke="#6B7280"
-          strokeWidth="1.8"
-          strokeDasharray="3 2"
-          strokeLinecap="round"
-        />
-      );
+      return [{ id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: 90 }];
     case 'secondary_left':
-      return (
-        <line
-          x1="32"
-          y1="32"
-          x2="10"
-          y2="32"
-          stroke="#6B7280"
-          strokeWidth="1.8"
-          strokeDasharray="3 2"
-          strokeLinecap="round"
-        />
-      );
+      return [{ id: 'base_br_0', kind: 'alt', position: 'cross', angleDeg: -90 }];
     default:
-      return null;
+      return [];
   }
 }
 
@@ -1371,9 +1464,9 @@ function renderBaseRoadSvg(
   branches?: TulipaStraightBranch[]
 ): React.ReactElement {
   const hasCustomExit = typeof exitAngleDeg === 'number' && Number.isFinite(exitAngleDeg);
-  const altNode = hasCustomExit
-    ? renderCenteredAltForAngleMode(icon, exitAngleDeg)
-    : renderBaseAltSvg(icon);
+  // No modo de ângulo exato, TODAS as vias secundárias cinzas vêm exclusivamente de `branches` (editáveis/excluíveis),
+  // evitando que curvas puras recebam linhas cinzas fantasmas em frente.
+  const altNode = hasCustomExit ? null : renderBaseAltSvg(icon);
   const mainNode = hasCustomExit ? renderExactExitMainSvg(exitAngleDeg) : renderBaseMainSvg(icon);
   const baseTf = formatLayerTransform(baseTransform);
   const altTf = formatLayerTransform(altTransform) ?? baseTf;
@@ -1523,15 +1616,89 @@ export const TulipaDiagram: React.FC<TulipaDiagramProps> = ({
   );
 };
 
+export const FiaControlBadgeIcon: React.FC<{
+  kind: StageControlKind;
+  size?: number;
+  label?: string;
+}> = ({ kind, size = 28, label }) => {
+  if (kind === 'none') return null;
+  if (kind === 'ch') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" className="shrink-0">
+        <circle cx="16" cy="14" r="11" fill="#FFFFFF" stroke="#DC2626" strokeWidth="3" />
+        <line x1="16" y1="14" x2="16" y2="7.5" stroke="#111827" strokeWidth="2.2" strokeLinecap="round" />
+        <line x1="16" y1="14" x2="21.5" y2="16.5" stroke="#111827" strokeWidth="2.2" strokeLinecap="round" />
+        <rect x="4" y="21" width="24" height="10" rx="2" fill="#DC2626" />
+        <text x="16" y="28.5" textAnchor="middle" fontSize="7.5" fontWeight="900" fill="#FFFFFF" fontFamily="monospace">
+          {label ? label.slice(0, 5) : 'CH'}
+        </text>
+      </svg>
+    );
+  }
+  if (kind === 'ss_start') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" className="shrink-0">
+        <rect x="3" y="4" width="26" height="24" rx="4" fill="#DC2626" stroke="#111827" strokeWidth="2" />
+        <text x="16" y="19.5" textAnchor="middle" fontSize="11" fontWeight="900" fill="#FFFFFF" fontFamily="monospace">
+          SS
+        </text>
+      </svg>
+    );
+  }
+  if (kind === 'flying_finish') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" className="shrink-0">
+        <rect x="3" y="5" width="26" height="22" rx="2" fill="#FACC15" stroke="#111827" strokeWidth="2" />
+        <rect x="3" y="5" width="8.6" height="11" fill="#DC2626" />
+        <rect x="20.4" y="5" width="8.6" height="11" fill="#DC2626" />
+        <rect x="11.6" y="16" width="8.8" height="11" fill="#DC2626" />
+      </svg>
+    );
+  }
+  if (kind === 'stop') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" className="shrink-0">
+        <polygon points="10,3 22,3 29,10 29,22 22,29 10,29 3,22 3,10" fill="#DC2626" stroke="#FFFFFF" strokeWidth="2" />
+        <text x="16" y="19" textAnchor="middle" fontSize="8.2" fontWeight="900" fill="#FFFFFF" fontFamily="sans-serif">
+          STOP
+        </text>
+      </svg>
+    );
+  }
+  if (kind === 'zvc_start' || kind === 'zvc_end') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" className="shrink-0">
+        <circle cx="16" cy="16" r="12.5" fill="#FFFFFF" stroke="#F97316" strokeWidth="3.5" />
+        <text x="16" y="19" textAnchor="middle" fontSize="8.5" fontWeight="900" fill="#111827" fontFamily="monospace">
+          ZVC
+        </text>
+      </svg>
+    );
+  }
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" className="shrink-0">
+      <rect x="3" y="4" width="26" height="24" rx="4" fill="#1D4ED8" stroke="#111827" strokeWidth="2" />
+      <text x="16" y="19" textAnchor="middle" fontSize="8.5" fontWeight="900" fill="#FACC15" fontFamily="monospace">
+        {kind === 'regroup' ? 'RG' : 'PA'}
+      </text>
+    </svg>
+  );
+};
+
 interface TulipaComposerModalProps {
   open: boolean;
   title?: string;
+  creatorMode?: RoadbookCreatorMode;
   speedMode?: 'single' | 'abc';
   initialComposition?: TulipaComposition;
   initialIcon?: TulipaIconKind;
   initialCustomSvg?: CustomTulipaVectorData;
   initialNotes?: string;
   initialType?: 'V' | 'D' | 'N';
+  initialCapDeg?: number | null;
+  initialStageControlKind?: StageControlKind;
+  initialChLabel?: string;
+  initialMaxSpeedZvcKmh?: number;
   initialAvgSpeedKmh?: number;
   initialAvgSpeedKmhA?: number;
   initialAvgSpeedKmhB?: number;
@@ -1558,12 +1725,21 @@ interface TulipaComposerModalProps {
   prevTotalKm?: number;
   enableDistanceEdit?: boolean;
   availableStages?: string[];
+  junctionMapContext?: {
+    lat: number;
+    lon: number;
+    routePoints?: Array<{ lat: number; lon: number }>;
+    refNumber?: number;
+  };
   onSave: (result: {
     tulipaIcon: TulipaIconKind;
     customTulipaSvg?: CustomTulipaVectorData;
     tulipaComposition: TulipaComposition;
     notes: string;
     type: 'V' | 'D' | 'N';
+    stageControlKind?: StageControlKind;
+    chLabel?: string;
+    maxSpeedZvcKmh?: number;
     avgSpeedKmh: number;
     avgSpeedKmhA: number;
     avgSpeedKmhB: number;
@@ -1592,6 +1768,116 @@ interface TulipaComposerModalProps {
   onDelete?: () => void;
   onClose: () => void;
 }
+
+interface JunctionSatelliteMiniMapProps {
+  lat: number;
+  lon: number;
+  routePoints?: Array<{ lat: number; lon: number }>;
+  refNumber?: number;
+}
+
+const JunctionSatelliteMiniMap: React.FC<JunctionSatelliteMiniMapProps> = ({
+  lat,
+  lon,
+  routePoints = [],
+  refNumber,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapInstanceRef = useRef<L.Map | null>(null);
+  const [zoomLevel, setZoomLevel] = useState<number>(18);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+
+    const map = L.map(el, {
+      center: [lat, lon],
+      zoom: 18,
+      minZoom: 14,
+      maxZoom: 19,
+      zoomControl: false,
+      attributionControl: false,
+    });
+
+    createPitStopOfflineTileLayer('satellite', 18).addTo(map);
+
+    if (routePoints.length >= 2) {
+      const latLngs: [number, number][] = routePoints
+        .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon))
+        .map((p) => [p.lat, p.lon]);
+      if (latLngs.length >= 2) {
+        L.polyline(latLngs, {
+          color: '#090A0D',
+          weight: 7,
+          opacity: 0.72,
+        }).addTo(map);
+        L.polyline(latLngs, {
+          color: '#38BDF8',
+          weight: 4,
+          opacity: 0.96,
+        }).addTo(map);
+      }
+    }
+
+    L.circleMarker([lat, lon], {
+      radius: 7,
+      color: '#090A0D',
+      weight: 2.5,
+      fillColor: '#FBBF24',
+      fillOpacity: 1,
+    }).addTo(map);
+
+    map.on('zoomend', () => {
+      setZoomLevel(map.getZoom());
+    });
+
+    mapInstanceRef.current = map;
+    const t1 = window.setTimeout(() => map.invalidateSize(), 100);
+    const t2 = window.setTimeout(() => map.invalidateSize(), 350);
+
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      map.remove();
+      mapInstanceRef.current = null;
+    };
+  }, [lat, lon, routePoints]);
+
+  return (
+    <div className="relative w-full h-40 rounded-xl overflow-hidden border border-[var(--border-strong)] bg-zinc-950 shadow-inner">
+      <div ref={containerRef} className="w-full h-full z-0" />
+      <div className="pointer-events-none absolute top-1.5 left-1.5 z-[400] px-1.5 py-0.5 rounded bg-zinc-950/85 border border-white/15 text-[9px] font-mono font-bold text-amber-300">
+        {refNumber ? `#${refNumber} · ` : ''}SAT Z{zoomLevel}
+      </div>
+      <div className="absolute bottom-1.5 right-1.5 z-[400] flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => mapInstanceRef.current?.zoomOut()}
+          className="h-6 w-6 rounded bg-zinc-950/85 border border-white/20 text-white text-xs font-black flex items-center justify-center hover:border-amber-400"
+          title="Afastar zoom"
+        >
+          -
+        </button>
+        <button
+          type="button"
+          onClick={() => mapInstanceRef.current?.zoomIn()}
+          className="h-6 w-6 rounded bg-zinc-950/85 border border-white/20 text-white text-xs font-black flex items-center justify-center hover:border-amber-400"
+          title="Aproximar zoom"
+        >
+          +
+        </button>
+        <button
+          type="button"
+          onClick={() => mapInstanceRef.current?.setView([lat, lon], 18, { animate: true })}
+          className="h-6 w-6 rounded bg-zinc-950/85 border border-white/20 text-amber-300 flex items-center justify-center hover:border-amber-400"
+          title="Centralizar no cruzamento"
+        >
+          <Crosshair className="w-3 h-3" />
+        </button>
+      </div>
+    </div>
+  );
+};
 
 type ComposerTab = 'base' | 'construcoes' | 'natureza';
 
@@ -1635,12 +1921,17 @@ function formatExitAngleBadge(deg: number | null): string {
 export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   open,
   title = 'Compositor de Tulipa CBA',
+  creatorMode = 'regularidade',
   speedMode = 'abc',
   initialComposition,
   initialIcon = 'straight',
   initialCustomSvg,
   initialNotes = '',
   initialType = 'V',
+  initialCapDeg = null,
+  initialStageControlKind = 'none',
+  initialChLabel = '',
+  initialMaxSpeedZvcKmh = 50,
   initialAvgSpeedKmh = 48,
   initialAvgSpeedKmhA,
   initialAvgSpeedKmhB,
@@ -1667,11 +1958,15 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   prevTotalKm = 0,
   enableDistanceEdit = false,
   availableStages = ['Prova 1'],
+  junctionMapContext,
   onSave,
   onDelete,
   onClose,
 }) => {
   const previewSvgRef = useRef<SVGSVGElement | null>(null);
+  const [showMiniMap, setShowMiniMap] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
 
   const [tab, setTab] = useState<ComposerTab>('base');
   const [quickPosKey, setQuickPosKey] = useState<QuickPositionKey>('right_after');
@@ -1688,7 +1983,14 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     return getDefaultExitAngleForIcon(initialComposition?.baseSymbol || initialIcon || 'straight');
   });
   const [branches, setBranches] = useState<TulipaStraightBranch[]>(() => {
-    const raw = initialComposition?.branches || initialCustomSvg?.branches || [];
+    const hasExplicitExit =
+      initialComposition?.exitAngleDeg !== undefined || initialCustomSvg?.exitAngleDeg !== undefined;
+    const raw =
+      initialComposition?.branches ||
+      initialCustomSvg?.branches ||
+      (hasExplicitExit
+        ? []
+        : getDefaultBranchesForIcon(initialComposition?.baseSymbol || initialIcon || 'straight'));
     return raw.map((b, idx) => ({
       ...b,
       id: b.id || `br_${idx}_${Date.now()}`,
@@ -1741,6 +2043,9 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
 
   const [notes, setNotes] = useState(initialNotes);
   const [refType, setRefType] = useState<'V' | 'D' | 'N'>(initialType);
+  const [stageControlKind, setStageControlKind] = useState<StageControlKind>(initialStageControlKind);
+  const [chLabel, setChLabel] = useState<string>(initialChLabel);
+  const [maxSpeedZvcKmh, setMaxSpeedZvcKmh] = useState<number>(initialMaxSpeedZvcKmh || 50);
   const [avgSpeedKmh, setAvgSpeedKmh] = useState(initialAvgSpeedKmh);
   const [avgSpeedKmhA, setAvgSpeedKmhA] = useState(initialAvgSpeedKmhA ?? initialAvgSpeedKmh);
   const [avgSpeedKmhB, setAvgSpeedKmhB] = useState(
@@ -1771,9 +2076,16 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   const [interKmVal, setInterKmVal] = useState<number>(initialInterKm || 0);
   const [totalKmVal, setTotalKmVal] = useState<number>(initialTotalKm || 0);
 
-  // Sync state whenever modal opens with a new target
+  // Sync state ONLY when modal transitions from closed to open so edits (like added branches) never reset mid-session
+  const wasModalOpenRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasModalOpenRef.current = false;
+      return;
+    }
+    if (wasModalOpenRef.current) return;
+    wasModalOpenRef.current = true;
+
     const initBase = initialComposition?.baseSymbol || initialIcon || 'straight';
     setTab('base');
     setBaseSymbol(initBase);
@@ -1788,7 +2100,12 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
           : getDefaultExitAngleForIcon(initBase);
     setExitAngleDeg(resolvedExit);
 
-    const rawBranches = initialComposition?.branches || initialCustomSvg?.branches || [];
+    const hasExplicitExit =
+      initialComposition?.exitAngleDeg !== undefined || initialCustomSvg?.exitAngleDeg !== undefined;
+    const rawBranches =
+      initialComposition?.branches ||
+      initialCustomSvg?.branches ||
+      (hasExplicitExit ? [] : getDefaultBranchesForIcon(initBase));
     const clonedBranches = rawBranches.map((b, idx) => ({
       ...b,
       id: b.id || `br_${idx}_${Date.now()}`,
@@ -1846,6 +2163,9 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
 
     setNotes(initialNotes);
     setRefType(initialType);
+    setStageControlKind(initialStageControlKind || 'none');
+    setChLabel(initialChLabel || '');
+    setMaxSpeedZvcKmh(initialMaxSpeedZvcKmh || 50);
     setAvgSpeedKmh(initialAvgSpeedKmh);
     setAvgSpeedKmhA(baseA);
     setAvgSpeedKmhB(initialAvgSpeedKmhB ?? Math.max(20, baseA - 6));
@@ -1876,6 +2196,9 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     initialCustomSvg,
     initialNotes,
     initialType,
+    initialStageControlKind,
+    initialChLabel,
+    initialMaxSpeedZvcKmh,
     initialAvgSpeedKmh,
     initialAvgSpeedKmhA,
     initialAvgSpeedKmhB,
@@ -2174,6 +2497,13 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
       tulipaComposition: liveComposition,
       notes: notes.trim(),
       type: refType,
+      stageControlKind: creatorMode === 'velocidade' ? stageControlKind : undefined,
+      chLabel: creatorMode === 'velocidade' && stageControlKind === 'ch' ? chLabel.trim() || 'CH' : undefined,
+      maxSpeedZvcKmh:
+        creatorMode === 'velocidade' &&
+        (stageControlKind === 'zvc_start' || stageControlKind === 'zvc_end')
+          ? Math.max(10, Math.round(maxSpeedZvcKmh || 50))
+          : undefined,
       avgSpeedKmh: speedMode === 'abc' ? avgSpeedKmhA : avgSpeedKmh,
       avgSpeedKmhA,
       avgSpeedKmhB: speedMode === 'single' ? avgSpeedKmh : avgSpeedKmhB,
@@ -2209,13 +2539,20 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
       <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl">
         {/* Header */}
         <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[var(--border-color)] bg-[var(--bg-card)] px-4 py-3">
-          <div className="min-w-0">
-            <h3 className="text-sm font-black uppercase tracking-wider text-[var(--text-primary)] truncate">
-              {title}
-            </h3>
-            <p className="text-[10px] text-[var(--text-secondary)]">
-              Combine via base + carimbos posicionáveis · Arraste os ícones dentro do quadrado
-            </p>
+          <div className="min-w-0 flex items-center gap-2">
+            <div className="min-w-0">
+              <h3 className="text-sm font-black uppercase tracking-wider text-[var(--text-primary)] truncate">
+                {title}
+              </h3>
+              <p className="text-[10px] text-[var(--text-secondary)]">
+                Combine via base + carimbos posicionáveis · Arraste os ícones dentro do quadrado
+              </p>
+            </div>
+            {typeof initialCapDeg === 'number' && Number.isFinite(initialCapDeg) && (
+              <span className="shrink-0 px-2 py-1 rounded-lg bg-zinc-950 border border-amber-400/50 text-amber-300 font-mono tabular-nums text-[11px] font-black">
+                CAP {String(Math.round(((initialCapDeg % 360) + 360) % 360)).padStart(3, '0')}°
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -2228,10 +2565,10 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
 
         {/* Corpo rolável responsivo */}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
-          {/* Topo: Preview ao Vivo + Controles de Posicionamento / Modo */}
-          <div className="grid grid-cols-1 sm:grid-cols-[200px_1fr] gap-3 items-start">
-            {/* Quadrado Preview Interativo (64x64 viewBox) */}
-            <div className="flex flex-col items-center gap-1.5">
+          {/* Topo: Preview ao Vivo + Mini-Mapa Satélite (esquerda) + Controles de Posicionamento / Modo (direita) */}
+          <div className="grid grid-cols-1 md:grid-cols-[240px_1fr] gap-3 items-start">
+            {/* Quadrado Preview Interativo (64x64 viewBox) + Controles de Via + Mini-Mapa Satélite */}
+            <div className="flex flex-col items-center gap-1.5 w-full">
               <div className="relative rounded-xl border-2 border-zinc-600 bg-white p-1 shadow-inner">
                 <svg
                   ref={previewSvgRef}
@@ -2300,11 +2637,11 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
               </div>
 
               {/* Ângulo Exato da Seta Principal (-150° a +150°) + Linhas Retas Cinzas/Preta */}
-              <div className="w-full max-w-[218px] space-y-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2">
+              <div className="w-full max-w-[240px] space-y-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2">
                 <div className="space-y-1.5 pb-1.5 border-b border-[var(--border-color)]">
                   <div className="flex items-center justify-between gap-1 text-[9px] font-black uppercase text-[var(--text-secondary)]">
                     <span>Saída Principal</span>
-                    <span className="font-mono text-[10px] text-amber-300 tabular-nums">
+                    <span className="font-mono text-[10px] text-amber-700 dark:text-amber-300 tabular-nums">
                       {formatExitAngleBadge(exitAngleDeg)}
                     </span>
                   </div>
@@ -2317,7 +2654,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                     onChange={(e) =>
                       setExitAngleDeg(Math.max(-150, Math.min(150, Number(e.target.value))))
                     }
-                    className="w-full accent-amber-400"
+                    className="w-full accent-amber-500"
                     title="Ângulo exato de saída da via principal (-150° a +150°)"
                   />
                   <div className="grid grid-cols-5 gap-1">
@@ -2333,8 +2670,8 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           }
                           className={`min-h-[28px] px-0.5 rounded-lg border text-[10px] font-mono font-black ${
                             isZeroActive
-                              ? 'bg-amber-400/20 border-amber-400 text-amber-300'
-                              : 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] hover:border-amber-400'
+                              ? 'bg-amber-400/25 border-amber-500 dark:border-amber-400 text-amber-800 dark:text-amber-300'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] hover:border-amber-500'
                           }`}
                         >
                           {stepVal > 0 ? `+${stepVal}°` : `${stepVal}°`}
@@ -2353,30 +2690,34 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleAddStraightBranch('alt', -90, 'cross')}
-                      className="min-h-[30px] px-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] hover:border-zinc-400 text-[9px] font-black text-zinc-300 leading-tight"
+                      className="min-h-[30px] px-1.5 rounded-lg bg-zinc-200 dark:bg-zinc-800 border border-zinc-400 dark:border-zinc-600 hover:border-zinc-600 dark:hover:border-zinc-400 text-[9px] font-black text-zinc-900 dark:text-zinc-100 leading-tight"
+                      title="Adiciona linha cinza apontando para a esquerda (-90°)"
                     >
-                      + Saída Cinza Esq
+                      ← + Saída Cinza Esq
                     </button>
                     <button
                       type="button"
                       onClick={() => handleAddStraightBranch('alt', 90, 'cross')}
-                      className="min-h-[30px] px-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] hover:border-zinc-400 text-[9px] font-black text-zinc-300 leading-tight"
+                      className="min-h-[30px] px-1.5 rounded-lg bg-zinc-200 dark:bg-zinc-800 border border-zinc-400 dark:border-zinc-600 hover:border-zinc-600 dark:hover:border-zinc-400 text-[9px] font-black text-zinc-900 dark:text-zinc-100 leading-tight"
+                      title="Adiciona linha cinza apontando para a direita (+90°)"
                     >
-                      + Saída Cinza Dir
+                      → + Saída Cinza Dir
                     </button>
                     <button
                       type="button"
                       onClick={() => handleAddStraightBranch('alt', 0, 'cross')}
-                      className="min-h-[30px] px-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] hover:border-zinc-400 text-[9px] font-black text-zinc-300 leading-tight"
+                      className="min-h-[30px] px-1.5 rounded-lg bg-zinc-200 dark:bg-zinc-800 border border-zinc-400 dark:border-zinc-600 hover:border-zinc-600 dark:hover:border-zinc-400 text-[9px] font-black text-zinc-900 dark:text-zinc-100 leading-tight"
+                      title="Adiciona linha cinza apontando reto para frente (0°)"
                     >
-                      + Saída Cinza Reta
+                      ↑ + Saída Cinza Reta
                     </button>
                     <button
                       type="button"
                       onClick={() => handleAddStraightBranch('main', 0, 'cross')}
-                      className="min-h-[30px] px-1.5 rounded-lg bg-zinc-950 border border-[var(--border-strong)] hover:border-amber-400 text-[9px] font-black text-white leading-tight"
+                      className="min-h-[30px] px-1.5 rounded-lg bg-zinc-950 border border-zinc-700 hover:border-amber-400 text-[9px] font-black text-white leading-tight"
+                      title="Adiciona linha preta reta (0°)"
                     >
-                      + Linha Preta Reta
+                      ↑ + Linha Preta Reta
                     </button>
                   </div>
                 </div>
@@ -2428,6 +2769,28 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                             </button>
                           ))}
                         </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              { deg: -90, label: '← -90°' },
+                              { deg: 0, label: '↑ 0°' },
+                              { deg: 90, label: '→ +90°' },
+                            ] as const
+                          ).map((preset) => (
+                            <button
+                              key={preset.deg}
+                              type="button"
+                              onClick={() => updateSelectedBranch({ angleDeg: preset.deg })}
+                              className={`min-h-[24px] rounded text-[9px] font-mono font-black border ${
+                                selectedBranch.angleDeg === preset.deg
+                                  ? 'bg-amber-400 text-zinc-950 border-amber-300'
+                                  : 'bg-[var(--bg-card)] text-[var(--text-primary)] border-[var(--border-color)]'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
                         <div className="flex items-center justify-between gap-1">
                           <button
                             type="button"
@@ -2440,7 +2803,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           >
                             -15°
                           </button>
-                          <span className="font-mono text-[10px] font-black text-amber-300 tabular-nums">
+                          <span className="font-mono text-[10px] font-black text-amber-700 dark:text-amber-300 tabular-nums">
                             {selectedBranch.angleDeg > 0
                               ? `+${selectedBranch.angleDeg}°`
                               : `${selectedBranch.angleDeg}°`}
@@ -2464,7 +2827,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                               );
                               setSelectedBranchId(null);
                             }}
-                            className="h-7 px-1.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300"
+                            className="h-7 px-1.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-300"
                             title="Excluir linha selecionada"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -2476,18 +2839,53 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                 )}
 
                 {(customMainStrokes.length > 0 || customAltStrokes.length > 0) && (
-                  <div className="flex items-center justify-between gap-1 pt-0.5 text-[9px] font-mono font-bold text-zinc-400">
+                  <div className="flex items-center justify-between gap-1 pt-0.5 text-[9px] font-mono font-bold text-[var(--text-secondary)]">
                     <span>Traços legados ativos</span>
                     <button
                       type="button"
                       onClick={handleClearLegacyStrokes}
-                      className="text-rose-300 hover:text-rose-200 font-sans font-black uppercase"
+                      className="text-rose-700 dark:text-rose-300 hover:underline font-sans font-black uppercase"
                     >
                       Limpar
                     </button>
                   </div>
                 )}
               </div>
+
+              {junctionMapContext &&
+                Number.isFinite(junctionMapContext.lat) &&
+                Number.isFinite(junctionMapContext.lon) &&
+                (junctionMapContext.lat !== 0 || junctionMapContext.lon !== 0) && (
+                  <div className="w-full max-w-[240px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2 space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowMiniMap((v) => !v)}
+                      className="w-full flex items-center justify-between gap-1.5 text-[9px] font-black uppercase text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      <span className="flex items-center gap-1">
+                        <MapIcon className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                        Satélite do Cruzamento
+                      </span>
+                      <span className="flex items-center gap-0.5 text-amber-700 dark:text-amber-300 md:hidden">
+                        {showMiniMap ? 'Ocultar' : 'Abrir'}
+                        {showMiniMap ? (
+                          <ChevronUp className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </span>
+                    </button>
+
+                    {showMiniMap && (
+                      <JunctionSatelliteMiniMap
+                        lat={junctionMapContext.lat}
+                        lon={junctionMapContext.lon}
+                        routePoints={junctionMapContext.routePoints}
+                        refNumber={junctionMapContext.refNumber}
+                      />
+                    )}
+                  </div>
+                )}
             </div>
 
             {/* Painel lateral de Posição 1-Toque, Escala, Rotação e Metadados */}
@@ -2496,7 +2894,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
               <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-1.5">
                 <div className="flex items-center justify-between text-[10px] font-black uppercase text-[var(--text-secondary)]">
                   <span className="flex items-center gap-1">
-                    <Move className="w-3 h-3 text-amber-400" />
+                    <Move className="w-3 h-3 text-amber-600 dark:text-amber-400" />
                     Posição do Carimbo ({selectedStamp ? 'Mover selecionado' : 'Próximo toque'})
                   </span>
                 </div>
@@ -2508,7 +2906,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                       onClick={() => applyQuickPositionToSelected(pos)}
                       className={`min-h-[30px] px-1.5 rounded-lg text-[10px] font-bold border transition ${
                         quickPosKey === pos.key
-                          ? 'bg-amber-400/20 border-amber-400 text-amber-300'
+                          ? 'bg-amber-400/25 border-amber-500 dark:border-amber-400 text-amber-800 dark:text-amber-300'
                           : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
                       }`}
                     >
@@ -2645,47 +3043,130 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                 )}
               </div>
 
-              {/* Tipo (3 Botões Visuais 1-Toque), Metragem Exata, PMM (A/B/C ou Única) & Observação */}
+              {/* Tipo (Regularidade V/D/N OU Controles Oficiais CBA/FIA no Modo Velocidade) */}
               <div className="space-y-2">
-                <div>
-                  <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
-                    Tipo de Trecho
-                  </label>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(
-                      [
-                        {
-                          id: 'V',
-                          label: 'V · Média',
-                          activeClass: 'bg-amber-400 text-zinc-950 border-amber-300',
-                        },
-                        {
-                          id: 'D',
-                          label: 'D · Deslocamento',
-                          activeClass: 'bg-sky-500 text-white border-sky-400',
-                        },
-                        {
-                          id: 'N',
-                          label: 'N · Neutro',
-                          activeClass: 'bg-rose-600 text-white border-rose-400',
-                        },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setRefType(opt.id)}
-                        className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-black transition-colors whitespace-nowrap ${
-                          refType === opt.id
-                            ? opt.activeClass
-                            : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-strong)] hover:border-amber-400/50'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                {creatorMode === 'velocidade' ? (
+                  <div className="p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[9px] font-black uppercase text-[var(--text-secondary)]">
+                        Controle Oficial CBA / FIA
+                      </label>
+                      {stageControlKind !== 'none' && (
+                        <FiaControlBadgeIcon kind={stageControlKind} size={22} label={chLabel} />
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                      {(
+                        [
+                          { id: 'none', label: 'Referência' },
+                          { id: 'ch', label: 'CH · Horário' },
+                          { id: 'ss_start', label: 'Largada SS' },
+                          { id: 'flying_finish', label: 'Cheg. Lançada' },
+                          { id: 'stop', label: 'STOP' },
+                          { id: 'zvc_start', label: 'Início ZVC' },
+                          { id: 'zvc_end', label: 'Fim ZVC' },
+                          { id: 'service_park', label: 'Apoio / Reagr.' },
+                        ] as const
+                      ).map((ctrl) => (
+                        <button
+                          key={ctrl.id}
+                          type="button"
+                          onClick={() => {
+                            setStageControlKind(ctrl.id);
+                            if (ctrl.id === 'ch') setBaseSymbol('fia_ch');
+                            else if (ctrl.id === 'ss_start') setBaseSymbol('fia_ss_start');
+                            else if (ctrl.id === 'flying_finish') setBaseSymbol('fia_flying_finish');
+                            else if (ctrl.id === 'stop') setBaseSymbol('fia_stop');
+                            else if (ctrl.id === 'service_park') setBaseSymbol('fia_service_park');
+                            else if (ctrl.id === 'zvc_start' || ctrl.id === 'zvc_end') setBaseSymbol('fia_zvc');
+                          }}
+                          className={`min-h-[30px] px-1.5 rounded-lg border text-[10px] font-black whitespace-nowrap ${
+                            stageControlKind === ctrl.id
+                              ? ctrl.id === 'stop' || ctrl.id === 'ss_start' || ctrl.id === 'ch'
+                                ? 'bg-red-600 text-white border-red-400'
+                                : ctrl.id === 'flying_finish'
+                                  ? 'bg-amber-400 text-zinc-950 border-amber-300'
+                                  : 'bg-sky-500 text-white border-sky-400'
+                              : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-color)]'
+                          }`}
+                        >
+                          {ctrl.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {stageControlKind === 'ch' && (
+                      <div>
+                        <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
+                          Código do CH (ex: CH 1A, CH 1B)
+                        </label>
+                        <input
+                          type="text"
+                          value={chLabel}
+                          onChange={(e) => setChLabel(e.target.value)}
+                          placeholder="CH 1A"
+                          className="w-full min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
+                        />
+                      </div>
+                    )}
+
+                    {(stageControlKind === 'zvc_start' || stageControlKind === 'zvc_end') && (
+                      <div>
+                        <label className="text-[9px] font-bold uppercase text-orange-400 block mb-0.5">
+                          Velocidade Máxima ZVC (km/h)
+                        </label>
+                        <input
+                          type="number"
+                          min={10}
+                          max={140}
+                          value={maxSpeedZvcKmh}
+                          onChange={(e) => setMaxSpeedZvcKmh(Number(e.target.value) || 50)}
+                          className="w-full min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums font-bold text-[var(--text-primary)]"
+                        />
+                      </div>
+                    )}
                   </div>
-                </div>
+                ) : (
+                  <div>
+                    <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
+                      Tipo de Trecho
+                    </label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          {
+                            id: 'V',
+                            label: 'V · Média',
+                            activeClass: 'bg-amber-400 text-zinc-950 border-amber-300',
+                          },
+                          {
+                            id: 'D',
+                            label: 'D · Deslocamento',
+                            activeClass: 'bg-sky-500 text-white border-sky-400',
+                          },
+                          {
+                            id: 'N',
+                            label: 'N · Neutro',
+                            activeClass: 'bg-rose-600 text-white border-rose-400',
+                          },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setRefType(opt.id)}
+                          className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-black transition-colors whitespace-nowrap ${
+                            refType === opt.id
+                              ? opt.activeClass
+                              : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-strong)] hover:border-amber-400/50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {enableDistanceEdit && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
@@ -2694,7 +3175,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                         <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
                           KM Parcial
                         </label>
-                        <span className="text-[9px] font-mono tabular-nums font-bold text-amber-300">
+                        <span className="text-[9px] font-mono tabular-nums font-bold text-amber-700 dark:text-amber-300">
                           {Math.round(interKmVal * 1000)} m
                         </span>
                       </div>
@@ -2762,10 +3243,10 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                 )}
 
                 <div className="space-y-1.5">
-                  {refType === 'N' ? (
+                  {creatorMode === 'velocidade' ? null : refType === 'N' ? (
                     speedMode === 'single' ? (
                       <div>
-                        <label className="text-[9px] font-bold uppercase text-sky-300 block mb-0.5">
+                        <label className="text-[9px] font-bold uppercase text-sky-700 dark:text-sky-300 block mb-0.5">
                           Tempo de Neutro (seg)
                         </label>
                         <input
@@ -2785,7 +3266,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                     ) : (
                       <div className="grid grid-cols-3 gap-1.5">
                         <div>
-                          <label className="text-[9px] font-bold uppercase text-amber-300 block mb-0.5">
+                          <label className="text-[9px] font-bold uppercase text-amber-700 dark:text-amber-300 block mb-0.5">
                             Neutro A (s)
                           </label>
                           <input
@@ -2801,7 +3282,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           />
                         </div>
                         <div>
-                          <label className="text-[9px] font-bold uppercase text-sky-300 block mb-0.5">
+                          <label className="text-[9px] font-bold uppercase text-sky-700 dark:text-sky-300 block mb-0.5">
                             Neutro B (s)
                           </label>
                           <input
@@ -2813,7 +3294,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           />
                         </div>
                         <div>
-                          <label className="text-[9px] font-bold uppercase text-emerald-300 block mb-0.5">
+                          <label className="text-[9px] font-bold uppercase text-emerald-700 dark:text-emerald-300 block mb-0.5">
                             Neutro C (s)
                           </label>
                           <input
@@ -2829,7 +3310,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                   ) : refType === 'D' ? (
                     speedMode === 'single' ? (
                       <div>
-                        <label className="text-[9px] font-bold uppercase text-sky-300 block mb-0.5">
+                        <label className="text-[9px] font-bold uppercase text-sky-700 dark:text-sky-300 block mb-0.5">
                           Tempo Fixo Deslocamento (min)
                         </label>
                         <input
@@ -2849,7 +3330,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                     ) : (
                       <div className="grid grid-cols-3 gap-1.5">
                         <div>
-                          <label className="text-[9px] font-bold uppercase text-amber-300 block mb-0.5">
+                          <label className="text-[9px] font-bold uppercase text-amber-700 dark:text-amber-300 block mb-0.5">
                             Desloc. A (min)
                           </label>
                           <input
@@ -2862,7 +3343,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           />
                         </div>
                         <div>
-                          <label className="text-[9px] font-bold uppercase text-sky-300 block mb-0.5">
+                          <label className="text-[9px] font-bold uppercase text-sky-700 dark:text-sky-300 block mb-0.5">
                             Desloc. B (min)
                           </label>
                           <input
@@ -2875,7 +3356,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           />
                         </div>
                         <div>
-                          <label className="text-[9px] font-bold uppercase text-emerald-300 block mb-0.5">
+                          <label className="text-[9px] font-bold uppercase text-emerald-700 dark:text-emerald-300 block mb-0.5">
                             Desloc. C (min)
                           </label>
                           <input
@@ -2908,7 +3389,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                   ) : (
                     <div className="grid grid-cols-3 gap-1.5">
                       <div>
-                        <label className="text-[9px] font-bold uppercase text-amber-300 block mb-0.5">
+                        <label className="text-[9px] font-bold uppercase text-amber-700 dark:text-amber-300 block mb-0.5">
                           Média A (km/h)
                         </label>
                         <input
@@ -2923,7 +3404,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                         />
                       </div>
                       <div>
-                        <label className="text-[9px] font-bold uppercase text-sky-300 block mb-0.5">
+                        <label className="text-[9px] font-bold uppercase text-sky-700 dark:text-sky-300 block mb-0.5">
                           Média B (km/h)
                         </label>
                         <input
@@ -2934,7 +3415,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                         />
                       </div>
                       <div>
-                        <label className="text-[9px] font-bold uppercase text-emerald-300 block mb-0.5">
+                        <label className="text-[9px] font-bold uppercase text-emerald-700 dark:text-emerald-300 block mb-0.5">
                           Média C (km/h)
                         </label>
                         <input
@@ -2958,47 +3439,49 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
 
                 {/* Selos Oficiais CBA: Marco de Prova, Regra AFER (3 opções), 0.000 e Caveiras */}
                 <div className="space-y-2 pt-0.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] p-2">
-                  <div>
-                    <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
-                      Marco Oficial da Prova
-                    </label>
-                    <div className="flex flex-wrap gap-1">
-                      {(
-                        [
-                          { id: 'none', label: 'Normal' },
-                          { id: 'official_start', label: 'Início Oficial' },
-                          { id: 'official_finish', label: 'Fim Oficial' },
-                          { id: 'disp_start', label: 'Iníc. Desl.' },
-                          { id: 'disp_end', label: 'Fim Desl.' },
-                          { id: 'neutral_start', label: 'Iníc. Neutro' },
-                          { id: 'neutral_end', label: 'Fim Neutro' },
-                        ] as const
-                      ).map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => {
-                            setRaceMilestone(m.id);
-                            if (m.id === 'disp_start') setRefType('D');
-                            if (m.id === 'neutral_start') setRefType('N');
-                          }}
-                          className={`min-h-[28px] px-2 rounded-lg text-[10px] font-black border transition ${
-                            raceMilestone === m.id
-                              ? m.id === 'official_finish'
-                                ? 'bg-rose-600 text-white border-rose-400'
-                                : m.id === 'official_start'
-                                  ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
-                                  : m.id === 'none'
-                                    ? 'bg-[var(--bg-elevated)] border-amber-400 text-[var(--text-primary)]'
-                                    : 'bg-sky-500 text-white border-sky-400'
-                              : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {m.label}
-                        </button>
-                      ))}
+                  {creatorMode !== 'velocidade' && (
+                    <div>
+                      <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
+                        Marco Oficial da Prova
+                      </label>
+                      <div className="flex flex-wrap gap-1">
+                        {(
+                          [
+                            { id: 'none', label: 'Normal' },
+                            { id: 'official_start', label: 'Início Oficial' },
+                            { id: 'official_finish', label: 'Fim Oficial' },
+                            { id: 'disp_start', label: 'Iníc. Desl.' },
+                            { id: 'disp_end', label: 'Fim Desl.' },
+                            { id: 'neutral_start', label: 'Iníc. Neutro' },
+                            { id: 'neutral_end', label: 'Fim Neutro' },
+                          ] as const
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              setRaceMilestone(m.id);
+                              if (m.id === 'disp_start') setRefType('D');
+                              if (m.id === 'neutral_start') setRefType('N');
+                            }}
+                            className={`min-h-[28px] px-2 rounded-lg text-[10px] font-black border transition ${
+                              raceMilestone === m.id
+                                ? m.id === 'official_finish'
+                                  ? 'bg-rose-600 text-white border-rose-400'
+                                  : m.id === 'official_start'
+                                    ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                                    : m.id === 'none'
+                                      ? 'bg-[var(--bg-elevated)] border-amber-400 text-[var(--text-primary)]'
+                                      : 'bg-sky-500 text-white border-sky-400'
+                                : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   <div>
                     <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
@@ -3197,7 +3680,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                       <div>
                         <div className="flex items-center justify-between text-[9px] font-bold uppercase text-[var(--text-secondary)] mb-0.5">
                           <span>Ângulo da Linha Vermelha</span>
-                          <span className="font-mono text-rose-300">{pcLineAngleDeg}°</span>
+                          <span className="font-mono text-rose-700 dark:text-rose-300">{pcLineAngleDeg}°</span>
                         </div>
                         <div className="flex items-center gap-1">
                           <button
@@ -3226,7 +3709,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           <button
                             type="button"
                             onClick={() => setPcLineAngleDeg(0)}
-                            className="min-h-[28px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[10px] font-bold text-amber-300"
+                            className="min-h-[28px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[10px] font-bold text-amber-700 dark:text-amber-300"
                           >
                             Auto
                           </button>
@@ -3247,7 +3730,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                 onClick={() => setTab('base')}
                 className={`min-h-[38px] px-2 text-[10px] sm:text-xs font-black uppercase border-b-2 ${
                   tab === 'base'
-                    ? 'border-amber-400 text-amber-300 bg-amber-400/5'
+                    ? 'border-amber-500 dark:border-amber-400 text-amber-700 dark:text-amber-300 bg-amber-400/10'
                     : 'border-transparent text-[var(--text-secondary)]'
                 }`}
               >
@@ -3258,7 +3741,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                 onClick={() => setTab('construcoes')}
                 className={`min-h-[38px] px-2 text-[10px] sm:text-xs font-black uppercase border-b-2 ${
                   tab === 'construcoes'
-                    ? 'border-amber-400 text-amber-300 bg-amber-400/5'
+                    ? 'border-amber-500 dark:border-amber-400 text-amber-700 dark:text-amber-300 bg-amber-400/10'
                     : 'border-transparent text-[var(--text-secondary)]'
                 }`}
               >
@@ -3269,7 +3752,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                 onClick={() => setTab('natureza')}
                 className={`min-h-[38px] px-2 text-[10px] sm:text-xs font-black uppercase border-b-2 ${
                   tab === 'natureza'
-                    ? 'border-amber-400 text-amber-300 bg-amber-400/5'
+                    ? 'border-amber-500 dark:border-amber-400 text-amber-700 dark:text-amber-300 bg-amber-400/10'
                     : 'border-transparent text-[var(--text-secondary)]'
                 }`}
               >
@@ -3290,11 +3773,14 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           setBaseSymbol(item.kind);
                           setBaseRotationDeg(0);
                           setExitAngleDeg(getDefaultExitAngleForIcon(item.kind));
+                          const seeded = getDefaultBranchesForIcon(item.kind);
+                          setBranches(seeded);
+                          setSelectedBranchId(seeded[0]?.id || null);
                           if (item.kind === 'neutral') setRefType('N');
                         }}
                         className={`flex flex-col items-center gap-1 rounded-xl border p-1.5 transition ${
                           active
-                            ? 'border-amber-400 bg-amber-400/15'
+                            ? 'border-amber-500 dark:border-amber-400 bg-amber-400/15'
                             : 'border-[var(--border-color)] bg-[var(--bg-card)] hover:border-[var(--border-strong)]'
                         }`}
                       >
@@ -3375,7 +3861,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
               <button
                 type="button"
                 onClick={onDelete}
-                className="min-h-[42px] px-3 rounded-xl border border-rose-500/45 bg-rose-500/15 hover:bg-rose-500/25 text-xs font-black uppercase text-rose-300 flex items-center gap-1.5"
+                className="min-h-[42px] px-3 rounded-xl border border-rose-500/45 bg-rose-500/15 hover:bg-rose-500/25 text-xs font-black uppercase text-rose-700 dark:text-rose-300 flex items-center gap-1.5"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Excluir</span>
@@ -3466,6 +3952,7 @@ export const TulipaIconPickerModal: React.FC<{
               { id: 'bifurcacao' as const, label: 'Bifurc./T' },
               { id: 'rotatoria' as const, label: 'Rotatórias' },
               { id: 'obstaculo' as const, label: 'Obstáculos' },
+              { id: 'fia_cba' as const, label: 'FIA / CBA' },
             ].map((tab) => (
               <button
                 key={tab.id}

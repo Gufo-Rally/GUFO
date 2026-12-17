@@ -10,6 +10,33 @@ export type RaceMilestoneKind =
   | 'neutral_start'
   | 'neutral_end';
 export type AferMode = 'none' | 'start' | 'end' | 'checkpoint';
+export type RoadbookCreatorMode = 'regularidade' | 'velocidade';
+export type StageBlockKind = 'DESL' | 'SS' | 'NEUT' | 'ZVC' | 'REAGR' | 'PARK';
+export type StageControlKind =
+  | 'none'
+  | 'ch'
+  | 'ss_start'
+  | 'flying_finish'
+  | 'stop'
+  | 'zvc_start'
+  | 'zvc_end'
+  | 'regroup'
+  | 'service_park';
+
+export interface StageSectionHeader {
+  id: string;
+  blockKind: StageBlockKind;
+  name: string;
+  dayLabel: string;
+  sectionLabel: string;
+  firstCarIdealTime: string;
+  idealDurationStr: string;
+  timeAllowedStr: string;
+  chCode?: string;
+  maxSpeedZvcKmh?: number;
+  stageDistanceKm?: number;
+  etapaTotalDistanceKm?: number;
+}
 
 export interface RoadbookTulipa {
   tulipa: number;
@@ -67,6 +94,12 @@ export interface RoadbookTulipa {
   distanceAlongRouteKm?: number;
   verifiedDeltaM?: number | null;
   verifiedAtIso?: string;
+  stageSectionId?: string;
+  stageBlockKind?: StageBlockKind;
+  stageControlKind?: StageControlKind;
+  chLabel?: string;
+  maxSpeedZvcKmh?: number;
+  altitudeM?: number | null;
 }
 
 export interface RoadbookRaceParameters {
@@ -274,7 +307,13 @@ export type TulipaIconKind =
   | 'steep_up'
   | 'steep_down'
   | 'danger'
-  | 'neutral';
+  | 'neutral'
+  | 'fia_ch'
+  | 'fia_ss_start'
+  | 'fia_flying_finish'
+  | 'fia_stop'
+  | 'fia_service_park'
+  | 'fia_zvc';
 
 export type TulipaStampIconId =
   // Categoria B — Construções e Marcos da Estrada
@@ -416,6 +455,14 @@ export interface RallyEventStage {
   dayLabel?: string;
 }
 
+export interface RouteAnchorPoint {
+  id: string;
+  lat: number;
+  lon: number;
+  stageSectionId?: string;
+  stageBlockKind?: StageBlockKind;
+}
+
 export interface RallyEvent {
   id: string;
   name: string;
@@ -432,6 +479,21 @@ export interface RallyEvent {
   roadbookId?: string;
   roadbook?: ParsedRoadbook;
   officialTrack?: Array<{ lat: number; lon: number; km: number; speedKmh?: number }>;
+  officialAnchors?: RouteAnchorPoint[];
+  creatorMode?: RoadbookCreatorMode;
+  odometerCalibrationFactor?: number;
+  stageRoadbook?: ParsedRoadbook;
+  stageTrack?: Array<{
+    lat: number;
+    lon: number;
+    km: number;
+    speedKmh?: number;
+    alt?: number | null;
+    stageSectionId?: string;
+    stageBlockKind?: StageBlockKind;
+  }>;
+  stageAnchors?: RouteAnchorPoint[];
+  stageSections?: StageSectionHeader[];
   pcs: EventCheckPoint[];
   teams: TeamRegistration[];
   createdAtIso: string;

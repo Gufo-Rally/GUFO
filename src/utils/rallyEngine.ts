@@ -1504,15 +1504,22 @@ export interface OsmIntersectionHint {
   wayBearingsDeg: number[];
 }
 
+export interface OsmRoadQueryResult {
+  hints: OsmIntersectionHint[];
+  osmAvailable: boolean;
+}
+
 export interface AutoReferenceGeneratorOptions {
   speedMode: RoadbookSpeedMode;
   avgSpeedKmh: number;
   avgSpeedKmhB?: number;
   avgSpeedKmhC?: number;
   defaultStageName: string;
+  odometerCalibrationFactor?: number;
   minDeflectionDeg?: number;
   minSpacingM?: number;
   osmIntersections?: OsmIntersectionHint[];
+  osmAvailable?: boolean;
 }
 
 export interface AutoReferenceGeneratorResult {
@@ -1520,6 +1527,7 @@ export interface AutoReferenceGeneratorResult {
   generatedCount: number;
   osmIntersectionsUsed: number;
   totalRouteKm: number;
+  modeUsed: 'osm' | 'offline';
 }
 
 function normalizeSignedAngleDeg(deg: number): number {
@@ -1528,7 +1536,7 @@ function normalizeSignedAngleDeg(deg: number): number {
   return d;
 }
 
-function computeLocalBearingDeg(
+export function computeLocalBearingDeg(
   from: { lat: number; lon: number },
   to: { lat: number; lon: number }
 ): number {
@@ -1536,156 +1544,835 @@ function computeLocalBearingDeg(
   return (((Math.atan2(m.x, m.y) * 180) / Math.PI) + 360) % 360;
 }
 
-/**
- * Consulta cruzamentos de vias reais no OpenStreetMap (Overpass API) quando online.
- * Em caso de falha, offline ou rota muito longa, retorna [] de forma silenciosa para fallback WGS-84.
- */
-export async function fetchOsmRoadIntersectionsAlongTrack(
+interface SequentialOsmBBox {
+  south: number;
+  west: number;
+  north: number;
+  east: number;
+}
+
+function buildSequentialBoundingBoxes(
   track: TrackGeoPoint[],
-  timeoutMs = 4000
-): Promise<OsmIntersectionHint[]> {
-  if (track.length < 2) return [];
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
+  maxSpanDeg = 0.08,
+  maxPointsPerBox = 260,
+  padDeg = 0.0016
+): SequentialOsmBBox[] {
+  if (track.length === 0) return [];
+  const boxes: SequentialOsmBBox[] = [];
+  let minLat = track[0].lat;
+  let maxLat = track[0].lat;
+  let minLon = track[0].lon;
+  let maxLon = track[0].lon;
+  let count = 1;
 
-  let minLat = Infinity;
-  let maxLat = -Infinity;
-  let minLon = Infinity;
-  let maxLon = -Infinity;
-  for (const pt of track) {
-    if (pt.lat < minLat) minLat = pt.lat;
-    if (pt.lat > maxLat) maxLat = pt.lat;
-    if (pt.lon < minLon) minLon = pt.lon;
-    if (pt.lon > maxLon) maxLon = pt.lon;
+  for (let i = 1; i < track.length; i += 1) {
+    const pt = track[i];
+    const nextMinLat = Math.min(minLat, pt.lat);
+    const nextMaxLat = Math.max(maxLat, pt.lat);
+    const nextMinLon = Math.min(minLon, pt.lon);
+    const nextMaxLon = Math.max(maxLon, pt.lon);
+
+    if (
+      count >= maxPointsPerBox ||
+      nextMaxLat - nextMinLat > maxSpanDeg ||
+      nextMaxLon - nextMinLon > maxSpanDeg
+    ) {
+      boxes.push({
+        south: Number((minLat - padDeg).toFixed(5)),
+        west: Number((minLon - padDeg).toFixed(5)),
+        north: Number((maxLat + padDeg).toFixed(5)),
+        east: Number((maxLon + padDeg).toFixed(5)),
+      });
+      const prev = track[i - 1];
+      minLat = Math.min(prev.lat, pt.lat);
+      maxLat = Math.max(prev.lat, pt.lat);
+      minLon = Math.min(prev.lon, pt.lon);
+      maxLon = Math.max(prev.lon, pt.lon);
+      count = 2;
+    } else {
+      minLat = nextMinLat;
+      maxLat = nextMaxLat;
+      minLon = nextMinLon;
+      maxLon = nextMaxLon;
+      count += 1;
+    }
   }
 
-  // Evita queries gigantescas (> ~60km de extensão)
-  if (maxLat - minLat > 0.55 || maxLon - minLon > 0.55) {
-    return [];
+  boxes.push({
+    south: Number((minLat - padDeg).toFixed(5)),
+    west: Number((minLon - padDeg).toFixed(5)),
+    north: Number((maxLat + padDeg).toFixed(5)),
+    east: Number((maxLon + padDeg).toFixed(5)),
+  });
+  return boxes;
+}
+
+function clusterBearingsDeg(bearings: number[], minSepDeg = 20): number[] {
+  const unique: number[] = [];
+  for (const b of bearings) {
+    const norm = ((b % 360) + 360) % 360;
+    if (!unique.some((u) => Math.abs(normalizeSignedAngleDeg(u - norm)) < minSepDeg)) {
+      unique.push(norm);
+    }
+  }
+  return unique;
+}
+
+async function fetchOverpassWithFallback(
+  query: string,
+  timeoutMs: number
+): Promise<{
+  elements?: Array<{
+    type: 'node' | 'way';
+    id: number;
+    lat?: number;
+    lon?: number;
+    nodes?: number[];
+    tags?: Record<string, string>;
+  }>;
+} | null> {
+  const endpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://lz4.overpass-api.de/api/interpreter',
+    'https://overpass.openstreetmap.ru/api/interpreter',
+  ];
+
+  for (let round = 0; round < 2; round += 1) {
+    for (const url of endpoints) {
+      const ctrl = new AbortController();
+      const timer =
+        typeof window !== 'undefined'
+          ? window.setTimeout(() => ctrl.abort(), timeoutMs)
+          : undefined;
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: `data=${encodeURIComponent(query)}`,
+          signal: ctrl.signal,
+        });
+        if (res.ok) {
+          return (await res.json()) as {
+            elements?: Array<{
+              type: 'node' | 'way';
+              id: number;
+              lat?: number;
+              lon?: number;
+              nodes?: number[];
+              tags?: Record<string, string>;
+            }>;
+          };
+        }
+      } catch {
+        // tenta próximo mirror
+      } finally {
+        if (timer !== undefined && typeof window !== 'undefined') {
+          window.clearTimeout(timer);
+        }
+      }
+    }
+    if (round === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 650));
+    }
+  }
+  return null;
+}
+
+function closestPointOnSegmentGeo(
+  a: { lat: number; lon: number },
+  b: { lat: number; lon: number },
+  p: { lat: number; lon: number }
+): { lat: number; lon: number; t: number; distM: number } {
+  const cosLat = Math.max(0.2, Math.cos((p.lat * Math.PI) / 180));
+  const ax = a.lon * cosLat;
+  const ay = a.lat;
+  const bx = b.lon * cosLat;
+  const by = b.lat;
+  const px = p.lon * cosLat;
+  const py = p.lat;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq > 1e-14 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+  const lat = a.lat + t * (b.lat - a.lat);
+  const lon = a.lon + t * (b.lon - a.lon);
+  return {
+    lat,
+    lon,
+    t,
+    distM: haversineMeters(p.lat, p.lon, lat, lon),
+  };
+}
+
+function minDistToTrackCorridorM(
+  lat: number,
+  lon: number,
+  track: TrackGeoPoint[],
+  cumM: number[],
+  minKm: number,
+  maxKm: number
+): number {
+  let best = Number.POSITIVE_INFINITY;
+  const p = { lat, lon };
+  for (let i = 0; i < track.length - 1; i += 1) {
+    const segStartKm = cumM[i] / 1000;
+    const segEndKm = cumM[i + 1] / 1000;
+    if (segEndKm < minKm || segStartKm > maxKm) continue;
+    const proj = closestPointOnSegmentGeo(track[i], track[i + 1], p);
+    if (proj.distM < best) {
+      best = proj.distM;
+    }
+  }
+  return best;
+}
+
+function closestPointOnRouteWindow(
+  track: TrackGeoPoint[],
+  cumM: number[],
+  lat: number,
+  lon: number,
+  minKm: number,
+  maxKm: number
+): { km: number; projLat: number; projLon: number; distM: number; segIdx: number } | null {
+  let bestDist = Number.POSITIVE_INFINITY;
+  let best: { km: number; projLat: number; projLon: number; distM: number; segIdx: number } | null = null;
+  const p = { lat, lon };
+
+  for (let i = 0; i < track.length - 1; i += 1) {
+    const segStartKm = cumM[i] / 1000;
+    const segEndKm = cumM[i + 1] / 1000;
+    if (segEndKm < minKm || segStartKm > maxKm) continue;
+    const proj = closestPointOnSegmentGeo(track[i], track[i + 1], p);
+    if (proj.distM < bestDist) {
+      bestDist = proj.distM;
+      const km = (cumM[i] + proj.t * (cumM[i + 1] - cumM[i])) / 1000;
+      best = {
+        km: Number(km.toFixed(3)),
+        projLat: Number(proj.lat.toFixed(6)),
+        projLon: Number(proj.lon.toFixed(6)),
+        distM: proj.distM,
+        segIdx: i,
+      };
+    }
+  }
+  return best;
+}
+
+function segmentToSegmentClosestGeo(
+  rA: { lat: number; lon: number },
+  rB: { lat: number; lon: number },
+  sA: { lat: number; lon: number },
+  sB: { lat: number; lon: number }
+): {
+  distM: number;
+  rT: number;
+  sT: number;
+  rLat: number;
+  rLon: number;
+  sLat: number;
+  sLon: number;
+} {
+  // 1. Verifica interseção geométrica exata 2D entre os segmentos R (rota) e S (via OSM)
+  const p1 = { x: 0, y: 0 };
+  const p2 = toLocalMeters(rB.lat, rB.lon, rA.lat, rA.lon);
+  const q1 = toLocalMeters(sA.lat, sA.lon, rA.lat, rA.lon);
+  const q2 = toLocalMeters(sB.lat, sB.lon, rA.lat, rA.lon);
+  const rx = p2.x - p1.x;
+  const ry = p2.y - p1.y;
+  const sx = q2.x - q1.x;
+  const sy = q2.y - q1.y;
+  const denom = rx * sy - ry * sx;
+
+  if (Math.abs(denom) > 1e-6) {
+    const qpx = q1.x - p1.x;
+    const qpy = q1.y - p1.y;
+    const t = (qpx * sy - qpy * sx) / denom;
+    const u = (qpx * ry - qpy * rx) / denom;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+      const hitLat = Number((rA.lat + t * (rB.lat - rA.lat)).toFixed(6));
+      const hitLon = Number((rA.lon + t * (rB.lon - rA.lon)).toFixed(6));
+      return {
+        distM: 0,
+        rT: t,
+        sT: u,
+        rLat: hitLat,
+        rLon: hitLon,
+        sLat: hitLat,
+        sLon: hitLon,
+      };
+    }
   }
 
-  const pad = 0.0014;
-  const bbox = `${(minLat - pad).toFixed(5)},${(minLon - pad).toFixed(5)},${(maxLat + pad).toFixed(5)},${(maxLon + pad).toFixed(5)}`;
-  const query = `[out:json][timeout:5];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|track|service|living_street)"](${bbox});(._;>;);out body;`;
+  // 2. Caso não se cruzem exatamente (ex.: T-junction com pequeno gap de nó), retorna a menor distância entre os dois segmentos
+  const c1 = closestPointOnSegmentGeo(sA, sB, rA);
+  let best = {
+    distM: c1.distM,
+    rT: 0,
+    sT: c1.t,
+    rLat: rA.lat,
+    rLon: rA.lon,
+    sLat: c1.lat,
+    sLon: c1.lon,
+  };
 
-  const ctrl = new AbortController();
-  const timer =
-    typeof window !== 'undefined'
-      ? window.setTimeout(() => ctrl.abort(), timeoutMs)
-      : undefined;
+  const c2 = closestPointOnSegmentGeo(sA, sB, rB);
+  if (c2.distM < best.distM) {
+    best = {
+      distM: c2.distM,
+      rT: 1,
+      sT: c2.t,
+      rLat: rB.lat,
+      rLon: rB.lon,
+      sLat: c2.lat,
+      sLon: c2.lon,
+    };
+  }
+
+  const c3 = closestPointOnSegmentGeo(rA, rB, sA);
+  if (c3.distM < best.distM) {
+    best = {
+      distM: c3.distM,
+      rT: c3.t,
+      sT: 0,
+      rLat: c3.lat,
+      rLon: c3.lon,
+      sLat: sA.lat,
+      sLon: sA.lon,
+    };
+  }
+
+  const c4 = closestPointOnSegmentGeo(rA, rB, sB);
+  if (c4.distM < best.distM) {
+    best = {
+      distM: c4.distM,
+      rT: c4.t,
+      sT: 1,
+      rLat: c4.lat,
+      rLon: c4.lon,
+      sLat: sB.lat,
+      sLon: sB.lon,
+    };
+  }
+
+  return best;
+}
+
+function sampleWayPointAtDistanceM(
+  wayNodes: number[],
+  startNodeIdx: number,
+  stepDir: -1 | 1,
+  originCoord: { lat: number; lon: number },
+  nodesById: Map<number, { lat: number; lon: number }>,
+  targetDistM: number
+): { lat: number; lon: number; walkedM: number } | null {
+  let prevCoord = originCoord;
+  let accM = 0;
+
+  for (
+    let idx = startNodeIdx + stepDir;
+    idx >= 0 && idx < wayNodes.length;
+    idx += stepDir
+  ) {
+    const nextCoord = nodesById.get(wayNodes[idx]);
+    if (!nextCoord) continue;
+    const segM = haversineMeters(prevCoord.lat, prevCoord.lon, nextCoord.lat, nextCoord.lon);
+    if (accM + segM >= targetDistM && segM > 0.1) {
+      const t = Math.max(0, Math.min(1, (targetDistM - accM) / segM));
+      return {
+        lat: prevCoord.lat + t * (nextCoord.lat - prevCoord.lat),
+        lon: prevCoord.lon + t * (nextCoord.lon - prevCoord.lon),
+        walkedM: targetDistM,
+      };
+    }
+    accM += segM;
+    prevCoord = nextCoord;
+  }
+
+  return accM > 0.5 ? { lat: prevCoord.lat, lon: prevCoord.lon, walkedM: accM } : null;
+}
+
+/**
+ * Consulta todas as vias trafegáveis no corredor via Bounding Boxes em lotes (evitando HTTP 429)
+ * e executa interseção/proximidade direta segmento-a-segmento (< 22m) entre a routePolyline e cada way[highway]:
+ * 1) Amostra exatamente 18m, 30m e 45m ao longo do braço OSM para rejeitar 100% das curvas simples (braço que acompanha a rota);
+ * 2) Aceita vias laterais/vicinais/bifurcações em Y (>= 15°) e continuações retas (±25°) em dobradas >= 40°;
+ * 3) Deduplica apenas o mesmo cruzamento dentro de 12m.
+ */
+export async function fetchOsmRoadJunctionsAlongTrack(
+  track: TrackGeoPoint[],
+  timeoutMs = 18000
+): Promise<OsmRoadQueryResult> {
+  if (track.length < 2) return { hints: [], osmAvailable: false };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { hints: [], osmAvailable: false };
+  }
+
+  const cumM = buildCumulativeMeters(track);
+  const totalMeters = cumM[cumM.length - 1] ?? 0;
+  const totalKm = totalMeters / 1000;
+  if (totalKm > 120) return { hints: [], osmAvailable: false };
+
+  const bboxes = buildSequentialBoundingBoxes(track, 0.08, 260, 0.0016);
+  const nodesById = new Map<number, { lat: number; lon: number }>();
+  const waysById = new Map<number, { id: number; name?: string; nodes: number[] }>();
+  let anyResponseOk = false;
 
   try {
-    const res = await fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      body: `data=${encodeURIComponent(query)}`,
-      signal: ctrl.signal,
+    // Agrupa até 4 bounding boxes por requisição union Overpass para evitar HTTP 429 em rotas longas
+    const batchSize = 4;
+    for (let bIdx = 0; bIdx < bboxes.length; bIdx += batchSize) {
+      const batch = bboxes.slice(bIdx, bIdx + batchSize);
+      const unionClauses = batch
+        .map(
+          (box) =>
+            `way["highway"]["highway"!~"^(footway|cycleway|steps|pedestrian|bridleway|corridor|construction|proposed)$"]["service"!~"^(parking_aisle)$"](${box.south},${box.west},${box.north},${box.east});`
+        )
+        .join('');
+      const query = `[out:json][timeout:25][maxsize:33554432];(${unionClauses});(._;>;);out body qt;`;
+
+      const json = await fetchOverpassWithFallback(query, timeoutMs);
+      if (json) anyResponseOk = true;
+      const elements = json?.elements || [];
+      for (const el of elements) {
+        if (el.type === 'node' && typeof el.lat === 'number' && typeof el.lon === 'number') {
+          nodesById.set(el.id, { lat: el.lat, lon: el.lon });
+        } else if (el.type === 'way' && Array.isArray(el.nodes) && el.nodes.length >= 2) {
+          if (!waysById.has(el.id)) {
+            waysById.set(el.id, {
+              id: el.id,
+              name: el.tags?.name || el.tags?.ref,
+              nodes: el.nodes,
+            });
+          }
+        }
+      }
+      if (bIdx + batchSize < bboxes.length) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+    }
+
+    const ways = Array.from(waysById.values());
+    if (!anyResponseOk || ways.length === 0) {
+      return { hints: [], osmAvailable: false };
+    }
+
+    interface OsmWaySegment {
+      wayIdx: number;
+      aIdx: number;
+      bIdx: number;
+      aCoord: { lat: number; lon: number };
+      bCoord: { lat: number; lon: number };
+      minLat: number;
+      maxLat: number;
+      minLon: number;
+      maxLon: number;
+      name?: string;
+    }
+    const allSegments: OsmWaySegment[] = [];
+
+    ways.forEach((w, wayIdx) => {
+      for (let s = 0; s < w.nodes.length - 1; s += 1) {
+        const aCoord = nodesById.get(w.nodes[s]);
+        const bCoord = nodesById.get(w.nodes[s + 1]);
+        if (!aCoord || !bCoord) continue;
+        allSegments.push({
+          wayIdx,
+          aIdx: s,
+          bIdx: s + 1,
+          aCoord,
+          bCoord,
+          minLat: Math.min(aCoord.lat, bCoord.lat),
+          maxLat: Math.max(aCoord.lat, bCoord.lat),
+          minLon: Math.min(aCoord.lon, bCoord.lon),
+          maxLon: Math.max(aCoord.lon, bCoord.lon),
+          name: w.name,
+        });
+      }
     });
-    if (!res.ok) return [];
-    const json = (await res.json()) as {
-      elements?: Array<{
-        type: 'node' | 'way';
-        id: number;
-        lat?: number;
-        lon?: number;
-        nodes?: number[];
-        tags?: Record<string, string>;
-      }>;
-    };
 
-    const elements = json?.elements || [];
-    const nodesById = new Map<number, { lat: number; lon: number }>();
-    const ways: Array<{ id: number; name?: string; nodes: number[] }> = [];
-
-    for (const el of elements) {
-      if (el.type === 'node' && typeof el.lat === 'number' && typeof el.lon === 'number') {
-        nodesById.set(el.id, { lat: el.lat, lon: el.lon });
-      } else if (el.type === 'way' && Array.isArray(el.nodes) && el.nodes.length >= 2) {
-        ways.push({
-          id: el.id,
-          name: el.tags?.name || el.tags?.ref,
-          nodes: el.nodes,
+    // Pré-calcula deflexão nos vértices da rota para detectar continuação reta e ancorar pinos na esquina real
+    const sharpBendVertices: Array<{
+      km: number;
+      lat: number;
+      lon: number;
+      absTurnDeg: number;
+    }> = [];
+    for (let i = 1; i < track.length - 1; i += 1) {
+      const vKm = cumM[i] / 1000;
+      if (vKm <= 0.02 || vKm >= totalKm - 0.02) continue;
+      const bPt = interpolateCoordinateAlongRouteKm(track, Math.max(0, vKm - 0.015));
+      const fPt = interpolateCoordinateAlongRouteKm(track, Math.min(totalKm, vKm + 0.015));
+      if (!bPt || !fPt) continue;
+      const vIn = computeLocalBearingDeg(bPt, track[i]);
+      const vOut = computeLocalBearingDeg(track[i], fPt);
+      const vTurn = Math.abs(normalizeSignedAngleDeg(vOut - vIn));
+      if (vTurn >= 40) {
+        sharpBendVertices.push({
+          km: Number(vKm.toFixed(3)),
+          lat: Number(track[i].lat.toFixed(6)),
+          lon: Number(track[i].lon.toFixed(6)),
+          absTurnDeg: vTurn,
         });
       }
     }
 
-    const nodeWayRefs = new Map<
-      number,
-      Array<{ wayIdx: number; nodeIdx: number; name?: string }>
-    >();
-    ways.forEach((w, wayIdx) => {
-      w.nodes.forEach((nid, nodeIdx) => {
-        const arr = nodeWayRefs.get(nid) || [];
-        arr.push({ wayIdx, nodeIdx, name: w.name });
-        nodeWayRefs.set(nid, arr);
-      });
-    });
+    const rawHints: OsmIntersectionHint[] = [];
+    const latPad = 0.00032; // ~35m
+    const lonPad = 0.00042;
 
-    const hints: OsmIntersectionHint[] = [];
-    const cumM = buildCumulativeMeters(track);
-    const totalKm = (cumM[cumM.length - 1] ?? 0) / 1000;
+    // Interseção/proximidade direta (< 22m) entre cada segmento da routePolyline e os segmentos das vias OSM
+    for (let rIdx = 0; rIdx < track.length - 1; rIdx += 1) {
+      const rA = track[rIdx];
+      const rB = track[rIdx + 1];
+      const segMinLat = Math.min(rA.lat, rB.lat) - latPad;
+      const segMaxLat = Math.max(rA.lat, rB.lat) + latPad;
+      const segMinLon = Math.min(rA.lon, rB.lon) - lonPad;
+      const segMaxLon = Math.max(rA.lon, rB.lon) + lonPad;
 
-    nodeWayRefs.forEach((refs, nid) => {
-      const distinctWays = new Set(refs.map((r) => r.wayIdx));
-      if (distinctWays.size < 2) return;
-      const coord = nodesById.get(nid);
-      if (!coord) return;
-
-      const passages = findAllRoutePassagesNearPoint(track, coord.lat, coord.lon, 28);
-      if (passages.length === 0) return;
-
-      const wayBearingsDeg: number[] = [];
-      const roadNamesSet = new Set<string>();
-
-      for (const r of refs) {
-        const w = ways[r.wayIdx];
-        if (r.name) roadNamesSet.add(r.name);
-        if (r.nodeIdx > 0) {
-          const prevCoord = nodesById.get(w.nodes[r.nodeIdx - 1]);
-          if (prevCoord) {
-            wayBearingsDeg.push(computeLocalBearingDeg(coord, prevCoord));
-          }
+      for (const seg of allSegments) {
+        if (
+          seg.maxLat < segMinLat ||
+          seg.minLat > segMaxLat ||
+          seg.maxLon < segMinLon ||
+          seg.minLon > segMaxLon
+        ) {
+          continue;
         }
-        if (r.nodeIdx < w.nodes.length - 1) {
-          const nextCoord = nodesById.get(w.nodes[r.nodeIdx + 1]);
-          if (nextCoord) {
-            wayBearingsDeg.push(computeLocalBearingDeg(coord, nextCoord));
-          }
-        }
-      }
 
-      for (const match of passages) {
-        if (match.km <= 0.02 || match.km >= totalKm - 0.02) continue;
-        const backPt = interpolateCoordinateAlongRouteKm(track, Math.max(0, match.km - 0.022));
-        const fwdPt = interpolateCoordinateAlongRouteKm(
-          track,
-          Math.min(totalKm, match.km + 0.022)
+        const closest = segmentToSegmentClosestGeo(rA, rB, seg.aCoord, seg.bCoord);
+        if (closest.distM >= 22) continue;
+
+        let hitKm = Number(
+          ((cumM[rIdx] + closest.rT * (cumM[rIdx + 1] - cumM[rIdx])) / 1000).toFixed(3)
         );
-        const curPt = interpolateCoordinateAlongRouteKm(track, match.km);
+        if (hitKm <= 0.02 || hitKm >= totalKm - 0.02) continue;
+
+        // Se a interseção ocorreu a <= 18m de uma dobrada >= 40°, ancora a referência exatamente no vértice da esquina
+        let hitLat = Number(closest.rLat.toFixed(6));
+        let hitLon = Number(closest.rLon.toFixed(6));
+        let nearbySharpBend: (typeof sharpBendVertices)[number] | null = null;
+        for (const sb of sharpBendVertices) {
+          const dkM = Math.abs(sb.km - hitKm) * 1000;
+          if (dkM <= 20 && (!nearbySharpBend || sb.absTurnDeg > nearbySharpBend.absTurnDeg)) {
+            nearbySharpBend = sb;
+          }
+        }
+        if (nearbySharpBend && Math.abs(nearbySharpBend.km - hitKm) * 1000 <= 16) {
+          hitKm = nearbySharpBend.km;
+          hitLat = nearbySharpBend.lat;
+          hitLon = nearbySharpBend.lon;
+        }
+
+        const backPt = interpolateCoordinateAlongRouteKm(track, Math.max(0, hitKm - 0.015));
+        const fwdPt = interpolateCoordinateAlongRouteKm(track, Math.min(totalKm, hitKm + 0.015));
+        const curPt = interpolateCoordinateAlongRouteKm(track, hitKm);
         if (!backPt || !fwdPt || !curPt) continue;
 
         const inBearingDeg = computeLocalBearingDeg(backPt, curPt);
         const outBearingDeg = computeLocalBearingDeg(curPt, fwdPt);
+        const originCompass = (inBearingDeg + 180) % 360;
+        const localAbsTurn = Math.abs(normalizeSignedAngleDeg(outBearingDeg - inBearingDeg));
+        const effectiveAbsTurnDeg = Math.max(localAbsTurn, nearbySharpBend?.absTurnDeg ?? 0);
 
-        hints.push({
-          lat: match.projLat,
-          lon: match.projLon,
-          km: match.km,
-          inBearingDeg,
-          outBearingDeg,
-          roadNames: Array.from(roadNamesSet),
-          wayBearingsDeg,
-        });
+        const proj = { lat: closest.sLat, lon: closest.sLon };
+        const w = ways[seg.wayIdx];
+        const distToA = haversineMeters(proj.lat, proj.lon, seg.aCoord.lat, seg.aCoord.lon);
+        const distToB = haversineMeters(proj.lat, proj.lon, seg.bCoord.lat, seg.bCoord.lon);
+
+        interface WayArmSample {
+          dirCoord: { lat: number; lon: number };
+          midCoord: { lat: number; lon: number; walkedM: number };
+          farCoord: { lat: number; lon: number; walkedM: number };
+        }
+        const armChecks: WayArmSample[] = [];
+
+        if (distToA >= 3 || seg.aIdx > 0) {
+          const startIdx = distToA >= 3 ? seg.aIdx + 1 : seg.aIdx;
+          const dirCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, -1, proj, nodesById, 16);
+          const midCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, -1, proj, nodesById, 30);
+          const farCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, -1, proj, nodesById, 46);
+          if (dirCoord && midCoord && farCoord) {
+            armChecks.push({ dirCoord, midCoord, farCoord });
+          }
+        }
+
+        if (distToB >= 3 || seg.bIdx < w.nodes.length - 1) {
+          const startIdx = distToB >= 3 ? seg.bIdx - 1 : seg.bIdx;
+          const dirCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, 1, proj, nodesById, 16);
+          const midCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, 1, proj, nodesById, 30);
+          const farCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, 1, proj, nodesById, 46);
+          if (dirCoord && midCoord && farCoord) {
+            armChecks.push({ dirCoord, midCoord, farCoord });
+          }
+        }
+
+        const acceptedArms: number[] = [];
+        for (const arm of armChecks) {
+          if (arm.farCoord.walkedM < 8) continue;
+
+          // Verifica em janela ampla (±300m) se o braço OSM realmente diverge da polilinha da rota ou se é a própria estrada curvando
+          const midDistToTrack = minDistToTrackCorridorM(
+            arm.midCoord.lat,
+            arm.midCoord.lon,
+            track,
+            cumM,
+            Math.max(0, hitKm - 0.30),
+            Math.min(totalKm, hitKm + 0.30)
+          );
+          const farDistToTrack = minDistToTrackCorridorM(
+            arm.farCoord.lat,
+            arm.farCoord.lon,
+            track,
+            cumM,
+            Math.max(0, hitKm - 0.30),
+            Math.min(totalKm, hitKm + 0.30)
+          );
+          if (
+            midDistToTrack <= Math.min(8.5, arm.midCoord.walkedM * 0.36) ||
+            farDistToTrack <= Math.min(10.5, arm.farCoord.walkedM * 0.36)
+          ) {
+            continue;
+          }
+
+          const armBearing = computeLocalBearingDeg(proj, arm.dirCoord);
+          const distFromExit = Math.abs(normalizeSignedAngleDeg(armBearing - outBearingDeg));
+          const distFromOrigin = Math.abs(normalizeSignedAngleDeg(armBearing - originCompass));
+          if (distFromExit < 15 || distFromOrigin < 18) continue;
+
+          const relToIn = Math.abs(normalizeSignedAngleDeg(armBearing - inBearingDeg));
+          const relToOut = Math.abs(normalizeSignedAngleDeg(armBearing - outBearingDeg));
+          const isSideRoadAngle =
+            (relToIn >= 15 && relToIn <= 160) || (relToOut >= 15 && relToOut <= 160);
+          const isStraightContinuation = effectiveAbsTurnDeg >= 40 && relToIn <= 25;
+
+          if (isSideRoadAngle || isStraightContinuation) {
+            acceptedArms.push(armBearing);
+          }
+        }
+
+        if (acceptedArms.length === 0) continue;
+
+        const wayBearingsDeg = clusterBearingsDeg(
+          [(inBearingDeg + 180) % 360, outBearingDeg, ...acceptedArms],
+          20
+        );
+        if (wayBearingsDeg.length < 3) continue;
+
+        const existing = rawHints.find(
+          (h) =>
+            Math.abs(h.km - hitKm) * 1000 <= 12 &&
+            haversineMeters(h.lat, h.lon, hitLat, hitLon) <= 12
+        );
+        if (existing) {
+          existing.wayBearingsDeg = clusterBearingsDeg(
+            [...existing.wayBearingsDeg, ...acceptedArms],
+            18
+          );
+          if (seg.name && !existing.roadNames.includes(seg.name)) {
+            existing.roadNames.push(seg.name);
+          }
+        } else {
+          rawHints.push({
+            lat: hitLat,
+            lon: hitLon,
+            km: hitKm,
+            inBearingDeg,
+            outBearingDeg,
+            roadNames: seg.name ? [seg.name] : [],
+            wayBearingsDeg,
+          });
+        }
       }
-    });
+    }
 
-    return hints;
+    // Deduplica apenas detecções finais do mesmo cruzamento dentro de 12 metros
+    rawHints.sort((a, b) => a.km - b.km);
+    const hints: OsmIntersectionHint[] = [];
+    for (const h of rawHints) {
+      const sameCorner = hints.find(
+        (ex) =>
+          Math.abs(ex.km - h.km) * 1000 <= 12 &&
+          haversineMeters(ex.lat, ex.lon, h.lat, h.lon) <= 12
+      );
+      if (sameCorner) {
+        sameCorner.wayBearingsDeg = clusterBearingsDeg(
+          [...sameCorner.wayBearingsDeg, ...h.wayBearingsDeg],
+          18
+        );
+        const mergedNames = new Set([...sameCorner.roadNames, ...h.roadNames]);
+        sameCorner.roadNames = Array.from(mergedNames);
+      } else {
+        hints.push({ ...h });
+      }
+    }
+
+    return { hints, osmAvailable: true };
   } catch {
-    return [];
-  } finally {
-    if (timer !== undefined && typeof window !== 'undefined') {
-      window.clearTimeout(timer);
+    return { hints: [], osmAvailable: false };
+  }
+}
+
+export async function fetchOsmRoadIntersectionsAlongTrack(
+  track: TrackGeoPoint[],
+  timeoutMs = 8500
+): Promise<OsmIntersectionHint[]> {
+  const res = await fetchOsmRoadJunctionsAlongTrack(track, timeoutMs);
+  return res.hints;
+}
+
+/**
+ * Fallback geométrico offline/laço: verifica se outro trecho da própria linha azul passa
+ * colinear à continuação da via (frente da chegada ou reverso da saída -> ex: retorno em T).
+ */
+function detectSelfRouteJunctionBranchAngles(
+  track: TrackGeoPoint[],
+  cumM: number[],
+  turnKm: number,
+  turnLat: number,
+  turnLon: number,
+  inBearingDeg: number,
+  outBearingDeg: number
+): number[] {
+  const detectedRelAngles: number[] = [];
+  const reverseOutBearing = (outBearingDeg + 180) % 360;
+  const cosLat = Math.max(0.2, Math.cos((turnLat * Math.PI) / 180));
+
+  for (let i = 0; i < track.length - 1; i += 1) {
+    const a = track[i];
+    const b = track[i + 1];
+    const segMidKm = ((cumM[i] + cumM[i + 1]) * 0.5) / 1000;
+    if (Math.abs(segMidKm - turnKm) < 0.085) continue;
+
+    const ax = a.lon * cosLat;
+    const ay = a.lat;
+    const bx = b.lon * cosLat;
+    const by = b.lat;
+    const px = turnLon * cosLat;
+    const py = turnLat;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t =
+      lenSq > 1e-14 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+    const closestLat = a.lat + t * (b.lat - a.lat);
+    const closestLon = a.lon + t * (b.lon - a.lon);
+    const distM = haversineMeters(turnLat, turnLon, closestLat, closestLon);
+    if (distM < 6 || distM > 85) continue;
+
+    const toSegBearing = computeLocalBearingDeg(
+      { lat: turnLat, lon: turnLon },
+      { lat: closestLat, lon: closestLon }
+    );
+    const segBearing = computeLocalBearingDeg(a, b);
+    const segAligned =
+      Math.abs(normalizeSignedAngleDeg(segBearing - toSegBearing)) <= 32 ||
+      Math.abs(normalizeSignedAngleDeg((segBearing + 180) % 360 - toSegBearing)) <= 32;
+    if (!segAligned) continue;
+
+    const matchesReverseOut =
+      Math.abs(normalizeSignedAngleDeg(toSegBearing - reverseOutBearing)) <= 30;
+    const matchesStraightIn =
+      Math.abs(normalizeSignedAngleDeg(toSegBearing - inBearingDeg)) <= 24;
+
+    if (matchesReverseOut || matchesStraightIn) {
+      detectedRelAngles.push(normalizeSignedAngleDeg(toSegBearing - inBearingDeg));
     }
   }
+
+  return detectedRelAngles;
+}
+
+interface SelfRouteCrossingEvent {
+  km: number;
+  lat: number;
+  lon: number;
+  segIdx: number;
+  inBearingDeg: number;
+  outBearingDeg: number;
+  crossingWayBearingsDeg: number[];
+}
+
+/**
+ * Detecta cruzamentos em X e sobreposições reais da própria linha azul (quando a rota cruza a si mesma).
+ */
+function detectSelfRouteCrossings(
+  track: TrackGeoPoint[],
+  cumM: number[],
+  totalRouteKm: number
+): SelfRouteCrossingEvent[] {
+  const crossings: SelfRouteCrossingEvent[] = [];
+  if (track.length < 4) return crossings;
+
+  const refLat = track[0].lat;
+  const pushAtKm = (km: number, segIdx: number, otherBearings: number[]) => {
+    if (km <= 0.02 || km >= totalRouteKm - 0.02) return;
+    const backPt = interpolateCoordinateAlongRouteKm(track, Math.max(0, km - 0.015));
+    const fwdPt = interpolateCoordinateAlongRouteKm(track, Math.min(totalRouteKm, km + 0.015));
+    const curPt = interpolateCoordinateAlongRouteKm(track, km);
+    if (!backPt || !fwdPt || !curPt) return;
+    crossings.push({
+      km: Number(km.toFixed(3)),
+      lat: curPt.lat,
+      lon: curPt.lon,
+      segIdx,
+      inBearingDeg: computeLocalBearingDeg(backPt, curPt),
+      outBearingDeg: computeLocalBearingDeg(curPt, fwdPt),
+      crossingWayBearingsDeg: otherBearings,
+    });
+  };
+
+  for (let i = 0; i < track.length - 1; i += 1) {
+    const a1 = track[i];
+    const a2 = track[i + 1];
+    const kmAStart = cumM[i] / 1000;
+    const kmASpan = (cumM[i + 1] - cumM[i]) / 1000;
+
+    for (let j = i + 2; j < track.length - 1; j += 1) {
+      const kmBStart = cumM[j] / 1000;
+      if (kmBStart - (kmAStart + kmASpan) < 0.08) continue;
+
+      const b1 = track[j];
+      const b2 = track[j + 1];
+      if (haversineMeters(a1.lat, a1.lon, b1.lat, b1.lon) > 2500) continue;
+
+      const p1 = { x: 0, y: 0 };
+      const p2 = toLocalMeters(a2.lat, a2.lon, a1.lat, a1.lon);
+      const q1 = toLocalMeters(b1.lat, b1.lon, a1.lat, a1.lon);
+      const q2 = toLocalMeters(b2.lat, b2.lon, a1.lat, a1.lon);
+
+      const rx = p2.x - p1.x;
+      const ry = p2.y - p1.y;
+      const sx = q2.x - q1.x;
+      const sy = q2.y - q1.y;
+      const denom = rx * sy - ry * sx;
+      if (Math.abs(denom) < 1e-6) continue;
+
+      const qpx = q1.x - p1.x;
+      const qpy = q1.y - p1.y;
+      const t = (qpx * sy - qpy * sx) / denom;
+      const u = (qpx * ry - qpy * rx) / denom;
+      if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+        const kmBSpan = (cumM[j + 1] - cumM[j]) / 1000;
+        const hitKmA = kmAStart + kmASpan * t;
+        const hitKmB = kmBStart + kmBSpan * u;
+        const bearA = computeLocalBearingDeg(a1, a2);
+        const bearB = computeLocalBearingDeg(b1, b2);
+        pushAtKm(hitKmA, i, [bearB, (bearB + 180) % 360]);
+        pushAtKm(hitKmB, j, [bearA, (bearA + 180) % 360]);
+      }
+    }
+  }
+  void refLat;
+  return crossings;
+}
+
+function snapSecondaryBranchAngle(rawAngle: number): number {
+  const clamped = Math.max(-150, Math.min(150, rawAngle));
+  if (Math.abs(clamped) <= 16) return 0;
+  if (clamped >= 76 && clamped <= 104) return 90;
+  if (clamped <= -76 && clamped >= -104) return -90;
+  return Math.round(clamped / 5) * 5;
 }
 
 function classifyTurnFromAngles(
@@ -1702,12 +2389,12 @@ function classifyTurnFromAngles(
   const absTurn = Math.abs(clampedExit);
   const roadSuffix = roadName ? ` (${roadName})` : '';
 
-  // Remove ramos cinzas que coincidam com o próprio sentido de saída da seta preta ou com a origem (-180/180)
+  // Remove ramos cinzas que coincidam com a saída da seta preta ou com a origem (sul ±180°)
   const uniqueBranchAngles: number[] = [];
   for (const rawAngle of branchAnglesDeg) {
-    const a = Math.max(-150, Math.min(150, Math.round(rawAngle / 5) * 5));
-    if (Math.abs(a) >= 155) continue; // entrada de origem (sul)
-    if (Math.abs(normalizeSignedAngleDeg(a - clampedExit)) < 24) continue; // mesma saída da seta preta
+    const a = snapSecondaryBranchAngle(rawAngle);
+    if (Math.abs(a) >= 152) continue;
+    if (Math.abs(normalizeSignedAngleDeg(a - clampedExit)) < 24) continue;
     if (uniqueBranchAngles.some((u) => Math.abs(normalizeSignedAngleDeg(u - a)) < 24)) continue;
     uniqueBranchAngles.push(a);
   }
@@ -1720,14 +2407,14 @@ function classifyTurnFromAngles(
   }));
 
   if (absTurn < 20) {
-    const hasLeft = branches.some((b) => b.angleDeg <= -40 && b.angleDeg >= -135);
-    const hasRight = branches.some((b) => b.angleDeg >= 40 && b.angleDeg <= 135);
+    const hasLeft = branches.some((b) => b.angleDeg <= -30 && b.angleDeg >= -140);
+    const hasRight = branches.some((b) => b.angleDeg >= 30 && b.angleDeg <= 140);
     if (hasLeft && hasRight) {
       return {
         icon: 'crossroads',
         exitAngleDeg: 0,
-        branches: [],
-        notes: `Segue em frente no cruzamento${roadSuffix}`,
+        branches,
+        notes: `Seguir em frente · Cruzamento${roadSuffix}`,
       };
     }
     if (hasRight) {
@@ -1735,7 +2422,7 @@ function classifyTurnFromAngles(
         icon: 'secondary_right',
         exitAngleDeg: 0,
         branches,
-        notes: `Segue em frente (entr. à direita)${roadSuffix}`,
+        notes: `Seguir em frente · Entrada à direita${roadSuffix}`,
       };
     }
     if (hasLeft) {
@@ -1743,26 +2430,62 @@ function classifyTurnFromAngles(
         icon: 'secondary_left',
         exitAngleDeg: 0,
         branches,
-        notes: `Segue em frente (entr. à esquerda)${roadSuffix}`,
+        notes: `Seguir em frente · Entrada à esquerda${roadSuffix}`,
       };
     }
     return {
       icon: 'straight',
       exitAngleDeg: 0,
       branches,
-      notes: `Seguir em frente${roadSuffix}`,
+      notes: `Seguir em frente · Entroncamento${roadSuffix}`,
     };
   }
 
   const isRight = clampedExit > 0;
+  const hasStraightBranch = branches.some((b) => Math.abs(b.angleDeg) <= 18);
+  const isTJunction =
+    branches.length === 1 &&
+    absTurn >= 55 &&
+    Math.abs(branches[0].angleDeg) >= 55 &&
+    Math.sign(branches[0].angleDeg) !== Math.sign(clampedExit);
+
   let icon: TulipaIconKind;
   let baseDesc: string;
-  if (absTurn < 65) {
-    icon = isRight ? 'slight_right' : 'slight_left';
+
+  if (branches.length === 0) {
+    // Fonte B (Geometria da própria linha azul >= 52° sem cobertura OSM de via lateral)
+    if (absTurn < 68) {
+      icon = isRight ? 'slight_right' : 'slight_left';
+      baseDesc = isRight
+        ? `Dobra à direita 45° (${absTurn}°)`
+        : `Dobra à esquerda 45° (${absTurn}°)`;
+    } else if (absTurn < 118) {
+      icon = isRight ? 'right' : 'left';
+      baseDesc = isRight
+        ? `Entra à direita 90° (${absTurn}°)`
+        : `Entra à esquerda 90° (${absTurn}°)`;
+    } else {
+      icon = isRight ? 'sharp_right' : 'sharp_left';
+      baseDesc = isRight
+        ? `Cotovelo à direita (${absTurn}°)`
+        : `Cotovelo à esquerda (${absTurn}°)`;
+    }
+  } else if (hasStraightBranch) {
+    icon = isRight ? 'right' : 'left';
     baseDesc = isRight
-      ? `Curva suave à direita (${absTurn}°)`
-      : `Curva suave à esquerda (${absTurn}°)`;
-  } else if (absTurn < 115) {
+      ? `Deixa principal à direita (${absTurn}°)`
+      : `Deixa principal à esquerda (${absTurn}°)`;
+  } else if (isTJunction) {
+    icon = isRight ? 't_right' : 't_left';
+    baseDesc = isRight
+      ? `Entra à direita em T (${absTurn}°)`
+      : `Entra à esquerda em T (${absTurn}°)`;
+  } else if (absTurn < 60) {
+    icon = isRight ? 'fork_right' : 'fork_left';
+    baseDesc = isRight
+      ? `Bifurcação à direita (${absTurn}°)`
+      : `Bifurcação à esquerda (${absTurn}°)`;
+  } else if (absTurn < 118) {
     icon = isRight ? 'right' : 'left';
     baseDesc = isRight
       ? `Entra à direita (${absTurn}°)`
@@ -1783,29 +2506,40 @@ function classifyTurnFromAngles(
 }
 
 /**
- * Percorre a polilinha azul WGS-84, detecta curvas relevantes pelo ângulo de deflexão
- * (enriquecido com cruzamentos do OpenStreetMap quando online) e gera a planilha completa
- * com Largada Oficial (0.000), tulipas intermediárias e Fim de Prova.
+ * Gera referências EXCLUSIVAMENTE onde existe cruzamento/entroncamento real de vias (OSM ou laço da própria linha),
+ * jamais criando tulipas por simples curva da linha azul.
  */
 export function generateAutoReferencesFromRoute(
   officialTrack: TrackGeoPoint[],
   existingTulipas: RoadbookTulipa[],
   options: AutoReferenceGeneratorOptions
 ): AutoReferenceGeneratorResult {
+  const osmHints = options.osmIntersections || [];
+  const osmAvailable = options.osmAvailable ?? osmHints.length > 0;
+  const modeUsed: 'osm' | 'offline' = osmAvailable ? 'osm' : 'offline';
+
   if (officialTrack.length < 2) {
     return {
       tulipas: existingTulipas,
       generatedCount: 0,
       osmIntersectionsUsed: 0,
       totalRouteKm: existingTulipas[existingTulipas.length - 1]?.totalKm ?? 0,
+      modeUsed,
     };
   }
 
+  const odoFactor =
+    Number.isFinite(options.odometerCalibrationFactor) &&
+    (options.odometerCalibrationFactor ?? 0) > 0
+      ? (options.odometerCalibrationFactor as number)
+      : 1;
   const cumM = buildCumulativeMeters(officialTrack);
   const totalMeters = cumM[cumM.length - 1] ?? 0;
-  const totalRouteKm = Number((totalMeters / 1000).toFixed(3));
-  const minDeflectionDeg = Math.max(15, options.minDeflectionDeg ?? 26);
-  const minSpacingM = Math.max(20, options.minSpacingM ?? 42);
+  const totalRouteKm = Number(((totalMeters * odoFactor) / 1000).toFixed(3));
+  const rawTotalRouteKm = totalMeters / 1000;
+  const scaleKm = (rawKm: number) => Number((rawKm * odoFactor).toFixed(3));
+  // Deduplica apenas detecções do mesmo cruzamento dentro de 12m, preservando esquinas distintas e entradas rurais
+  const sameCornerDedupM = Math.max(0, options.minSpacingM ?? 12);
 
   // Preserva PCs existentes para não perder marcações de cronometragem já colocadas
   const preservedPcs = existingTulipas.filter((t) => Boolean(t.isPc));
@@ -1821,7 +2555,7 @@ export function generateAutoReferencesFromRoute(
       ? baseAvgA
       : Math.max(10, options.avgSpeedKmhC ?? firstRef?.avgSpeedKmhC ?? Math.max(15, baseAvgA - 10));
 
-  interface TurnCandidate {
+  interface JunctionEventCandidate {
     km: number;
     lat: number;
     lon: number;
@@ -1831,18 +2565,40 @@ export function generateAutoReferencesFromRoute(
     signedTurnDeg: number;
     absTurnDeg: number;
     osmHint?: OsmIntersectionHint;
+    extraCompassBearings: number[];
+    isSelfLoopOrCrossing: boolean;
   }
 
-  // Varre todos os vértices intermediários medindo deflexão com janela suavizada (~22m antes e depois)
-  const rawTurnCandidates: TurnCandidate[] = [];
+  const rawEvents: JunctionEventCandidate[] = [];
+
+  // A. Cruzamentos em X / sobreposições diretas da própria linha azul
+  const selfCrossings = detectSelfRouteCrossings(officialTrack, cumM, rawTotalRouteKm);
+  for (const sc of selfCrossings) {
+    const signedTurnDeg = normalizeSignedAngleDeg(sc.outBearingDeg - sc.inBearingDeg);
+    rawEvents.push({
+      km: sc.km,
+      lat: sc.lat,
+      lon: sc.lon,
+      segIdx: sc.segIdx,
+      inBearingDeg: sc.inBearingDeg,
+      outBearingDeg: sc.outBearingDeg,
+      signedTurnDeg,
+      absTurnDeg: Math.abs(signedTurnDeg),
+      extraCompassBearings: sc.crossingWayBearingsDeg,
+      isSelfLoopOrCrossing: true,
+    });
+  }
+
+  // B. Laços reais da própria linha azul passando novamente por entroncamento em T/Y (zero criação por curva simples)
   for (let i = 1; i < officialTrack.length - 1; i += 1) {
     const km = Number((cumM[i] / 1000).toFixed(3));
-    if (km <= 0.02 || km >= totalRouteKm - 0.02) continue;
+    if (km <= 0.02 || km >= rawTotalRouteKm - 0.02) continue;
 
-    const backKm = Math.max(0, km - 0.022);
-    const fwdKm = Math.min(totalRouteKm, km + 0.022);
-    const backPt = interpolateCoordinateAlongRouteKm(officialTrack, backKm);
-    const fwdPt = interpolateCoordinateAlongRouteKm(officialTrack, fwdKm);
+    const backPt = interpolateCoordinateAlongRouteKm(officialTrack, Math.max(0, km - 0.018));
+    const fwdPt = interpolateCoordinateAlongRouteKm(
+      officialTrack,
+      Math.min(rawTotalRouteKm, km + 0.018)
+    );
     const curPt = officialTrack[i];
     if (!backPt || !fwdPt) continue;
 
@@ -1851,8 +2607,21 @@ export function generateAutoReferencesFromRoute(
     const signedTurnDeg = normalizeSignedAngleDeg(outBearingDeg - inBearingDeg);
     const absTurnDeg = Math.abs(signedTurnDeg);
 
-    if (absTurnDeg >= minDeflectionDeg) {
-      rawTurnCandidates.push({
+    const selfRelBranches =
+      absTurnDeg >= 30
+        ? detectSelfRouteJunctionBranchAngles(
+            officialTrack,
+            cumM,
+            km,
+            curPt.lat,
+            curPt.lon,
+            inBearingDeg,
+            outBearingDeg
+          )
+        : [];
+
+    if (selfRelBranches.length > 0) {
+      rawEvents.push({
         km,
         lat: Number(curPt.lat.toFixed(6)),
         lon: Number(curPt.lon.toFixed(6)),
@@ -1861,67 +2630,67 @@ export function generateAutoReferencesFromRoute(
         outBearingDeg,
         signedTurnDeg,
         absTurnDeg,
+        extraCompassBearings: selfRelBranches.map((rel) => ((inBearingDeg + rel) % 360 + 360) % 360),
+        isSelfLoopOrCrossing: true,
       });
     }
   }
 
-  // Supressão não-máxima em janelas de minSpacingM para evitar múltiplas tulipas na mesma curva
-  const clusteredTurns: TurnCandidate[] = [];
-  for (const cand of rawTurnCandidates) {
-    const prev = clusteredTurns[clusteredTurns.length - 1];
-    if (prev && (cand.km - prev.km) * 1000 < minSpacingM) {
-      if (cand.absTurnDeg > prev.absTurnDeg) {
-        clusteredTurns[clusteredTurns.length - 1] = cand;
-      }
-    } else {
-      clusteredTurns.push(cand);
-    }
-  }
-
-  // Enriquece curvas detectadas com cruzamentos OSM e adiciona cruzamentos retos relevantes
-  const osmHints = options.osmIntersections || [];
+  // C. Cruzamentos e entroncamentos reais da malha viária OpenStreetMap (interseção/proximidade < 18m)
   let osmIntersectionsUsed = 0;
-
   for (const hint of osmHints) {
-    const matchingTurn = clusteredTurns.find(
-      (t) => Math.abs(t.km - hint.km) * 1000 <= 32
+    const nearbyExisting = rawEvents.find(
+      (ev) =>
+        Math.abs(ev.km - hint.km) * 1000 <= sameCornerDedupM &&
+        haversineMeters(ev.lat, ev.lon, hint.lat, hint.lon) <= sameCornerDedupM
     );
-    if (matchingTurn) {
-      if (!matchingTurn.osmHint) {
-        matchingTurn.osmHint = hint;
-        osmIntersectionsUsed += 1;
+    if (nearbyExisting) {
+      if (!nearbyExisting.osmHint || hint.wayBearingsDeg.length > nearbyExisting.osmHint.wayBearingsDeg.length) {
+        nearbyExisting.osmHint = hint;
+        nearbyExisting.km = hint.km;
+        nearbyExisting.lat = hint.lat;
+        nearbyExisting.lon = hint.lon;
+        nearbyExisting.inBearingDeg = hint.inBearingDeg;
+        nearbyExisting.outBearingDeg = hint.outBearingDeg;
+        nearbyExisting.signedTurnDeg = normalizeSignedAngleDeg(hint.outBearingDeg - hint.inBearingDeg);
+        nearbyExisting.absTurnDeg = Math.abs(nearbyExisting.signedTurnDeg);
       }
     } else {
-      const tooCloseToTurn = clusteredTurns.some(
-        (t) => Math.abs(t.km - hint.km) * 1000 < 52
-      );
-      if (!tooCloseToTurn) {
-        const signedTurnDeg = normalizeSignedAngleDeg(hint.outBearingDeg - hint.inBearingDeg);
-        const interp = interpolateCoordinateAlongRouteKm(officialTrack, hint.km);
-        clusteredTurns.push({
-          km: hint.km,
-          lat: hint.lat,
-          lon: hint.lon,
-          segIdx: interp?.segIdx ?? 0,
-          inBearingDeg: hint.inBearingDeg,
-          outBearingDeg: hint.outBearingDeg,
-          signedTurnDeg,
-          absTurnDeg: Math.abs(signedTurnDeg),
-          osmHint: hint,
-        });
-        osmIntersectionsUsed += 1;
-      }
+      const signedTurnDeg = normalizeSignedAngleDeg(hint.outBearingDeg - hint.inBearingDeg);
+      const interp = interpolateCoordinateAlongRouteKm(officialTrack, hint.km);
+      rawEvents.push({
+        km: hint.km,
+        lat: hint.lat,
+        lon: hint.lon,
+        segIdx: interp?.segIdx ?? 0,
+        inBearingDeg: hint.inBearingDeg,
+        outBearingDeg: hint.outBearingDeg,
+        signedTurnDeg,
+        absTurnDeg: Math.abs(signedTurnDeg),
+        osmHint: hint,
+        extraCompassBearings: [],
+        isSelfLoopOrCrossing: false,
+      });
     }
   }
 
-  clusteredTurns.sort((a, b) => a.km - b.km);
+  rawEvents.sort((a, b) => a.km - b.km);
 
-  // Filtra redundância excessiva de cruzamentos retos muito próximos (< 55m)
-  const finalEvents: TurnCandidate[] = [];
-  for (const ev of clusteredTurns) {
+  // Deduplica nós idênticos da mesma esquina (<= 6m)
+  const finalEvents: JunctionEventCandidate[] = [];
+  const scoreEvent = (ev: JunctionEventCandidate) =>
+    (ev.osmHint ? ev.osmHint.wayBearingsDeg.length * 1000 : 0) +
+    (ev.isSelfLoopOrCrossing ? 500 : 0) +
+    ev.absTurnDeg;
+
+  for (const ev of rawEvents) {
     const prev = finalEvents[finalEvents.length - 1];
-    if (prev && (ev.km - prev.km) * 1000 < 45) {
-      if (ev.absTurnDeg > prev.absTurnDeg) {
+    if (
+      prev &&
+      Math.abs(ev.km - prev.km) * 1000 <= sameCornerDedupM &&
+      haversineMeters(ev.lat, ev.lon, prev.lat, prev.lon) <= sameCornerDedupM
+    ) {
+      if (scoreEvent(ev) > scoreEvent(prev)) {
         finalEvents[finalEvents.length - 1] = ev;
       }
       continue;
@@ -1979,24 +2748,50 @@ export function generateAutoReferencesFromRoute(
     pcLineAngleDeg: 0,
   });
 
-  // 2. Tulipas intermediárias cronológicas
+  // 2. Tulipas intermediárias exclusivamente em junções/cruzamentos reais
   for (const ev of finalEvents) {
-    const branchRelAngles = (ev.osmHint?.wayBearingsDeg || []).map((wb) =>
-      normalizeSignedAngleDeg(wb - ev.inBearingDeg)
-    );
-    const roadName = ev.osmHint?.roadNames?.[0];
-    const classified = classifyTurnFromAngles(ev.signedTurnDeg, branchRelAngles, roadName);
+    const effectiveInBearing = ev.osmHint?.inBearingDeg ?? ev.inBearingDeg;
+    const effectiveOutBearing = ev.osmHint?.outBearingDeg ?? ev.outBearingDeg;
+    const effectiveTurnDeg = normalizeSignedAngleDeg(effectiveOutBearing - effectiveInBearing);
+    const originCompass = (effectiveInBearing + 180) % 360;
 
+    const allCompassBearings = [
+      ...(ev.osmHint?.wayBearingsDeg || []),
+      ...ev.extraCompassBearings,
+    ];
+
+    // Filtra qualquer braço cujo ângulo divirja > 15° tanto da origem (atrás do carro) quanto do vetor de saída
+    const secondaryRelAngles = allCompassBearings
+      .filter((wb) => {
+        const distFromOrigin = Math.abs(normalizeSignedAngleDeg(wb - originCompass));
+        const distFromExit = Math.abs(normalizeSignedAngleDeg(wb - effectiveOutBearing));
+        return distFromOrigin > 17 && distFromExit > 15;
+      })
+      .map((wb) => normalizeSignedAngleDeg(wb - effectiveInBearing));
+
+    const roadName = ev.osmHint?.roadNames?.[0];
+    const classified = classifyTurnFromAngles(effectiveTurnDeg, secondaryRelAngles, roadName);
+
+    // Regra absoluta: ZERO tulipas em curvas simples sem via lateral/cruzamento real
+    if (classified.branches.length === 0) {
+      continue;
+    }
+
+    if (ev.osmHint) {
+      osmIntersectionsUsed += 1;
+    }
+
+    const scaledKm = scaleKm(ev.km);
     generatedList.push({
       tulipa: generatedList.length + 1,
-      totalKm: ev.km,
-      displayKm: ev.km,
-      distanceAlongRouteKm: ev.km,
+      totalKm: scaledKm,
+      displayKm: scaledKm,
+      distanceAlongRouteKm: scaledKm,
       routePointIndex: ev.segIdx,
       interKm: 0,
       lat: ev.lat,
       lon: ev.lon,
-      cap: Number(ev.outBearingDeg.toFixed(1)),
+      cap: Number(effectiveOutBearing.toFixed(1)),
       idealTimeStr: '0:00:00.00',
       idealTimeMs: 0,
       type: 'V',
@@ -2081,6 +2876,7 @@ export function generateAutoReferencesFromRoute(
     generatedCount: generatedList.length,
     osmIntersectionsUsed,
     totalRouteKm,
+    modeUsed,
   };
 }
 

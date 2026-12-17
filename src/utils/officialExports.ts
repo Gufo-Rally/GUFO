@@ -5,13 +5,16 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { jsPDF } from 'jspdf';
+import JSZip from 'jszip';
 import type {
   DataloggerSubmission,
   ParsedRoadbook,
   RallyCategory,
   RallyEvent,
+  RoadbookCreatorMode,
   RoadbookSpeedMode,
   RoadbookTulipa,
+  StageSectionHeader,
   TeamRegistration,
 } from '../types/rally';
 import { TulipaDiagram, inferTulipaIconFromRow } from '../components/TulipaDiagram';
@@ -29,6 +32,14 @@ import {
   roadbookSupportsAbcSpeeds,
 } from './rallyEngine';
 import { parseNavigationBuffer } from './roadbookFormats';
+import {
+  buildColoredStageKmlXml,
+  buildOpenRallyGpxXml,
+  formatCapDeg,
+  getStageControlBadgeLabel,
+  recalculateStageRoadbook,
+  type StageTrackPoint,
+} from './stageRoadbook';
 
 export interface PitstopEventPackageV1 {
   format: 'pitstop-event-v1';
@@ -256,85 +267,108 @@ function drawPitstopDocumentHeader(
     dateStr: string;
     locationStr?: string;
     subtitleRight?: string;
+    pageFormat?: 'a4' | 'a5';
   }
 ): number {
+  const isA5 = opts.pageFormat === 'a5';
+  const marginX = isA5 ? 8 : 10;
+  const topY = isA5 ? 7 : 10;
+  const boxW = isA5 ? 132 : 190;
+  const boxH = isA5 ? 19 : 22;
+  const rightEdge = marginX + boxW - 3;
+
   // Faixa superior GUFO Rally
   doc.setFillColor(16, 17, 22);
-  doc.rect(10, 10, 190, 22, 'F');
+  doc.rect(marginX, topY, boxW, boxH, 'F');
 
   // Emblema oficial GUFO (cabeça com capacete e microfone)
+  const emblemSize = isA5 ? 10 : 12.6;
   if (cachedGufoEmblemPng) {
     try {
-      doc.addImage(cachedGufoEmblemPng, 'PNG', 12.5, 11.8, 12.6, 12.6);
+      doc.addImage(cachedGufoEmblemPng, 'PNG', marginX + 2.5, topY + 1.8, emblemSize, emblemSize);
     } catch {
       doc.setFillColor(225, 6, 0);
-      doc.circle(18.8, 18.1, 6, 'F');
+      doc.circle(marginX + 7.5, topY + 7.5, isA5 ? 4.8 : 6, 'F');
     }
   } else {
     doc.setFillColor(225, 6, 0);
-    doc.circle(18.8, 18.1, 6, 'F');
+    doc.circle(marginX + 7.5, topY + 7.5, isA5 ? 4.8 : 6, 'F');
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.2);
-    doc.text('GUFO', 18.8, 19.1, { align: 'center' });
+    doc.setFontSize(isA5 ? 6 : 7.2);
+    doc.text('GUFO', marginX + 7.5, topY + 8.5, { align: 'center' });
   }
 
+  const brandX = marginX + (isA5 ? 14.5 : 17.5);
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('GUFO Rally', 27.5, 17.2);
+  doc.setFontSize(isA5 ? 9.5 : 11);
+  doc.text('GUFO Rally', brandX, topY + (isA5 ? 6.2 : 7.2));
 
-  doc.setFontSize(6.2);
+  doc.setFontSize(isA5 ? 5.2 : 6.2);
   doc.setTextColor(251, 191, 36);
-  doc.text('ROTAS NA MEDIDA EXATA', 27.5, 21.1);
+  doc.text('ROTAS NA MEDIDA EXATA', brandX, topY + (isA5 ? 9.4 : 11.1));
 
-  doc.setFontSize(7.4);
+  doc.setFontSize(isA5 ? 6.4 : 7.4);
   doc.setTextColor(251, 191, 36);
-  doc.text(opts.docTitle.toUpperCase(), 13, 29.1);
+  doc.text(opts.docTitle.toUpperCase(), marginX + 3, topY + boxH - 2.6);
 
+  const eventX = isA5 ? marginX + 54 : 84;
   doc.setTextColor(255, 255, 255);
-  doc.setFontSize(10.5);
-  doc.text(opts.eventName.slice(0, 44), 84, 17.6);
+  doc.setFontSize(isA5 ? 8.8 : 10.5);
+  doc.text(opts.eventName.slice(0, isA5 ? 28 : 44), eventX, topY + (isA5 ? 6.5 : 7.6));
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
+  doc.setFontSize(isA5 ? 6.6 : 7.8);
   doc.setTextColor(200, 205, 214);
   const metaLine = [opts.dateStr, opts.locationStr].filter(Boolean).join(' · ');
-  doc.text(metaLine.slice(0, 56), 84, 23.2);
+  doc.text(metaLine.slice(0, isA5 ? 36 : 56), eventX, topY + (isA5 ? 11.2 : 13.2));
 
   if (opts.subtitleRight) {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.4);
+    doc.setFontSize(isA5 ? 6.2 : 7.4);
     doc.setTextColor(251, 191, 36);
-    doc.text(opts.subtitleRight, 197, 17.2, { align: 'right' });
+    doc.text(opts.subtitleRight, rightEdge, topY + (isA5 ? 6.2 : 7.2), { align: 'right' });
   }
 
-  return 34;
+  return topY + boxH + 2;
 }
 
-function stampPageNumbers(doc: jsPDF, generatedLabel: string): void {
+function stampPageNumbers(
+  doc: jsPDF,
+  generatedLabel: string,
+  pageFormat: 'a4' | 'a5' = 'a4'
+): void {
+  const isA5 = pageFormat === 'a5';
+  const marginX = isA5 ? 8 : 10;
+  const pageW = isA5 ? 148 : 210;
+  const pageH = isA5 ? 210 : 297;
+  const topY = isA5 ? 7 : 10;
+  const boxH = isA5 ? 19 : 22;
+  const footerLineY = pageH - 11;
+  const footerTextY = pageH - 6.5;
   const totalPages = doc.getNumberOfPages();
   for (let i = 1; i <= totalPages; i += 1) {
     doc.setPage(i);
     // Paginação no canto superior direito do cabeçalho
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
+    doc.setFontSize(isA5 ? 6.8 : 8);
     doc.setTextColor(255, 255, 255);
-    doc.text(`Página ${i} de ${totalPages}`, 197, 29.1, { align: 'right' });
+    doc.text(`Página ${i} de ${totalPages}`, pageW - marginX - 3, topY + boxH - 2.6, { align: 'right' });
 
     // Rodapé discreto GUFO Rally
     doc.setDrawColor(210, 214, 220);
     doc.setLineWidth(0.25);
-    doc.line(10, 286, 200, 286);
+    doc.line(marginX, footerLineY, pageW - marginX, footerLineY);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7);
+    doc.setFontSize(isA5 ? 6.2 : 7);
     doc.setTextColor(110, 115, 125);
     doc.text(
       `GUFO Rally · Rotas na medida exata · ${generatedLabel}`,
-      10,
-      290.5
+      marginX,
+      footerTextY
     );
-    doc.text(`Pág. ${i}/${totalPages}`, 200, 290.5, { align: 'right' });
+    doc.text(`Pág. ${i}/${totalPages}`, pageW - marginX, footerTextY, { align: 'right' });
   }
 }
 
@@ -410,11 +444,264 @@ function buildObsRenderBlocks(
   return blocks;
 }
 
-export async function exportRoadbookOfficialPdf(
+export async function exportStageRoadbookOfficialPdf(
   event: RallyEvent,
-  options?: { speedMode?: RoadbookSpeedMode }
+  options?: { pageFormat?: 'a4' | 'a5' }
 ): Promise<void> {
   await ensureGufoEmblemPng();
+  const pageFormat: 'a4' | 'a5' = options?.pageFormat || 'a4';
+  const isA5 = pageFormat === 'a5';
+  const marginX = isA5 ? 8 : 10;
+  const usableW = isA5 ? 132 : 190;
+  const maxPageY = isA5 ? 196 : 282;
+
+  const rawTulipas = event.stageRoadbook?.tulipas || [];
+  const rawSections = event.stageSections || [];
+  const rawTrack = (event.stageTrack || []) as StageTrackPoint[];
+  const recalculated = recalculateStageRoadbook(rawTulipas, rawSections, rawTrack);
+  const tulipas = recalculated.tulipas;
+  const sectionMap = new Map<string, StageSectionHeader>();
+  recalculated.sections.forEach((s) => sectionMap.set(s.id, s));
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: pageFormat });
+  const cache = new Map<string, string>();
+  const pngList = await Promise.all(
+    tulipas.map((row) => rasterizeTulipaToPngDataUrl(row, cache))
+  );
+
+  // Colunas Oficiais CBA / FIA: KM Total/Parcial | Tulipa | Ícones FIA / CAP | Notas & Perigos
+  const colWidths = isA5 ? [24, 24, 28, 56] : [34, 34, 38, 84];
+  const colX = [
+    marginX,
+    marginX + colWidths[0],
+    marginX + colWidths[0] + colWidths[1],
+    marginX + colWidths[0] + colWidths[1] + colWidths[2],
+  ];
+  const headers = ['KM TOTAL / PARCIAL', 'TULIPA', 'ÍCONES FIA / CAP', 'NOTAS & PERIGOS'];
+
+  const drawTableHeader = (y: number): number => {
+    doc.setFillColor(235, 237, 242);
+    doc.setDrawColor(40, 40, 45);
+    doc.setLineWidth(0.35);
+    doc.rect(marginX, y, usableW, 6.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isA5 ? 6.2 : 7.2);
+    doc.setTextColor(20, 20, 24);
+    headers.forEach((h, idx) => {
+      if (idx > 0) doc.line(colX[idx], y, colX[idx], y + 6.5);
+      doc.text(h, colX[idx] + colWidths[idx] / 2, y + 4.4, { align: 'center' });
+    });
+    return y + 6.5;
+  };
+
+  const drawStageSectionBanner = (sec: StageSectionHeader, y: number): number => {
+    const bannerH = isA5 ? 11.5 : 13;
+    const rgb =
+      sec.blockKind === 'SS'
+        ? [220, 38, 38]
+        : sec.blockKind === 'ZVC'
+          ? [234, 88, 12]
+          : sec.blockKind === 'NEUT' || sec.blockKind === 'REAGR' || sec.blockKind === 'PARK'
+            ? [180, 125, 0]
+            : [37, 99, 235];
+
+    doc.setFillColor(rgb[0], rgb[1], rgb[2]);
+    doc.setDrawColor(20, 20, 24);
+    doc.setLineWidth(0.32);
+    doc.rect(marginX, y, usableW, bannerH, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isA5 ? 7.4 : 8.8);
+    doc.setTextColor(255, 255, 255);
+    const leftTitle = `${sec.blockKind} · ${sec.name.toUpperCase()} (${sec.dayLabel} · ${sec.sectionLabel})`;
+    doc.text(leftTitle.slice(0, isA5 ? 46 : 64), marginX + 2.5, y + (isA5 ? 4.4 : 5.0));
+
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(isA5 ? 6.2 : 7.4);
+    doc.text(
+      `1º CARRO ${sec.firstCarIdealTime || '--:--'} · IDEAL ${sec.idealDurationStr || '--:--'} · MAX ${sec.timeAllowedStr || '--:--'} · TRECHO ${(sec.stageDistanceKm ?? 0).toFixed(3)} km`,
+      marginX + 2.5,
+      y + (isA5 ? 9.2 : 10.2)
+    );
+    return y + bannerH;
+  };
+
+  let curY = drawPitstopDocumentHeader(doc, {
+    docTitle: `Livro de Bordo CBA/FIA (${pageFormat.toUpperCase()})`,
+    eventName: event.name,
+    dateStr: event.date,
+    locationStr: event.location,
+    subtitleRight: `Etapa Total: ${recalculated.totalKm.toFixed(3)} km`,
+    pageFormat,
+  });
+  curY = drawTableHeader(curY);
+
+  if (tulipas.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(80, 85, 95);
+    doc.text('Nenhuma referência cadastrada no Modo Velocidade.', marginX + usableW / 2, curY + 18, {
+      align: 'center',
+    });
+  }
+
+  let lastSectionId: string | undefined;
+  for (let i = 0; i < tulipas.length; i += 1) {
+    const row = tulipas[i];
+    const sec = row.stageSectionId ? sectionMap.get(row.stageSectionId) : undefined;
+    const isNewSec = Boolean(sec && sec.id !== lastSectionId);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isA5 ? 6.6 : 7.6);
+    const noteText = (row.notes || `REFERÊNCIA #${row.tulipa}`).toUpperCase();
+    const noteLines = doc.splitTextToSize(noteText, colWidths[3] - 5) as string[];
+    const hasDanger = (row.dangerLevel || 0) > 0;
+    const rowH = Math.max(isA5 ? 25 : 33, noteLines.length * (isA5 ? 3.2 : 3.8) + (hasDanger ? 9 : 6));
+    const neededH = rowH + (isNewSec ? (isA5 ? 12 : 14) : 0);
+
+    if (curY + neededH > maxPageY) {
+      doc.addPage();
+      curY = drawPitstopDocumentHeader(doc, {
+        docTitle: `Livro de Bordo CBA/FIA (${pageFormat.toUpperCase()})`,
+        eventName: event.name,
+        dateStr: event.date,
+        locationStr: event.location,
+        subtitleRight: `Etapa Total: ${recalculated.totalKm.toFixed(3)} km`,
+        pageFormat,
+      });
+      curY = drawTableHeader(curY);
+    }
+
+    if (isNewSec && sec) {
+      curY = drawStageSectionBanner(sec, curY);
+      lastSectionId = sec.id;
+    }
+
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(50, 52, 58);
+    doc.setLineWidth(0.3);
+    doc.rect(marginX, curY, usableW, rowH, 'FD');
+    for (let c = 1; c < 4; c += 1) {
+      doc.line(colX[c], curY, colX[c], curY + rowH);
+    }
+
+    // 1) KM Total / Parcial
+    const distX = colX[0];
+    const distW = colWidths[0];
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isA5 ? 8.2 : 10);
+    doc.setTextColor(75, 80, 90);
+    doc.text((row.interKm ?? 0).toFixed(3), distX + distW / 2, curY + (isA5 ? 4.8 : 6.0), { align: 'center' });
+
+    doc.setFontSize(isA5 ? 14 : 18);
+    doc.setTextColor(12, 12, 16);
+    doc.text((row.displayKm ?? row.totalKm ?? 0).toFixed(3), distX + distW / 2, curY + (isA5 ? 12.2 : 15.5), { align: 'center' });
+
+    if (row.resetsOdometer) {
+      doc.setFillColor(18, 18, 22);
+      doc.rect(distX + 2, curY + rowH - 5.8, distW - 4, 4.6, 'F');
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(isA5 ? 6.6 : 7.8);
+      doc.setTextColor(255, 255, 255);
+      doc.text('0.000', distX + distW / 2, curY + rowH - 2.3, { align: 'center' });
+    }
+
+    // 2) Tulipa rasterizada
+    const tulX = colX[1];
+    const tulW = colWidths[1];
+    const imgSize = Math.min(tulW - 5, rowH - 4.5, isA5 ? 19 : 25);
+    const png = pngList[i];
+    if (png) {
+      doc.addImage(png, 'PNG', tulX + (tulW - imgSize) / 2, curY + (rowH - imgSize) / 2 - 0.5, imgSize, imgSize);
+    }
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(isA5 ? 6.4 : 7.4);
+    doc.setTextColor(15, 15, 20);
+    doc.text(`#${row.tulipa}`, tulX + tulW - 1.5, curY + rowH - 1.8, { align: 'right' });
+
+    // 3) Ícones FIA / CAP
+    const fiaX = colX[2];
+    const fiaW = colWidths[2];
+    const ctrlLabel = getStageControlBadgeLabel(row.stageControlKind, row.chLabel, row.maxSpeedZvcKmh);
+    if (ctrlLabel) {
+      const isDangerBadge = row.stageControlKind === 'stop' || row.stageControlKind === 'ss_start' || row.stageControlKind === 'ch';
+      const isWarnBadge = row.stageControlKind === 'flying_finish' || row.stageControlKind === 'zvc_start' || row.stageControlKind === 'zvc_end';
+      if (isDangerBadge) doc.setFillColor(220, 38, 38);
+      else if (isWarnBadge) doc.setFillColor(234, 179, 8);
+      else doc.setFillColor(29, 78, 216);
+      doc.rect(fiaX + 2, curY + 2.5, fiaW - 4, isA5 ? 5.2 : 6.2, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(isA5 ? 6 : 7);
+      doc.setTextColor(isWarnBadge ? 15 : 255, isWarnBadge ? 15 : 255, isWarnBadge ? 20 : 255);
+      doc.text(ctrlLabel.slice(0, 16), fiaX + fiaW / 2, curY + (isA5 ? 6.1 : 6.8), { align: 'center' });
+    } else {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(isA5 ? 6.2 : 7.2);
+      doc.setTextColor(100, 106, 118);
+      doc.text(row.stageBlockKind || 'DESL', fiaX + fiaW / 2, curY + 7, { align: 'center' });
+    }
+
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(isA5 ? 8.5 : 10.5);
+    doc.setTextColor(18, 20, 26);
+    doc.text(formatCapDeg(row.cap), fiaX + fiaW / 2, curY + rowH / 2 + 4, { align: 'center' });
+
+    // 4) Notas & Perigos
+    const obsX = colX[3];
+    const obsW = colWidths[3];
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isA5 ? 6.6 : 7.6);
+    doc.setTextColor(18, 18, 22);
+    noteLines.forEach((ln, li) => {
+      if (curY + 4.5 + li * (isA5 ? 3.2 : 3.8) < curY + rowH - (hasDanger ? 6 : 2)) {
+        doc.text(ln, obsX + 2.4, curY + 4.6 + li * (isA5 ? 3.2 : 3.8));
+      }
+    });
+
+    if (hasDanger && row.dangerLevel) {
+      const skullY = curY + rowH - 3.8;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(isA5 ? 6 : 7);
+      doc.setTextColor(180, 20, 20);
+      doc.text(`PERIGO ${row.dangerLevel}`, obsX + 2.4, skullY + 0.8);
+      for (let s = 0; s < row.dangerLevel; s += 1) {
+        drawSkullVector(doc, obsX + obsW - 4.2 - s * 4.8, skullY, isA5 ? 1.6 : 2.0);
+      }
+    }
+
+    curY += rowH;
+  }
+
+  stampPageNumbers(doc, new Date().toLocaleString('pt-BR'), pageFormat);
+  const bytes = new Uint8Array(doc.output('arraybuffer'));
+  await saveOrShareGeneratedFile({
+    filename: `livro_bordo_velocidade_${pageFormat}_${sanitizeFileSlug(event.name)}.pdf`,
+    mimeType: 'application/pdf',
+    data: bytes,
+    shareTitle: `Livro de Bordo CBA/FIA — ${event.name}`,
+  });
+}
+
+export async function exportRoadbookOfficialPdf(
+  event: RallyEvent,
+  options?: {
+    speedMode?: RoadbookSpeedMode;
+    pageFormat?: 'a4' | 'a5';
+    creatorMode?: RoadbookCreatorMode;
+  }
+): Promise<void> {
+  if (options?.creatorMode === 'velocidade') {
+    await exportStageRoadbookOfficialPdf(event, { pageFormat: options?.pageFormat || 'a4' });
+    return;
+  }
+
+  await ensureGufoEmblemPng();
+  const pageFormat: 'a4' | 'a5' = options?.pageFormat || 'a4';
+  const isA5 = pageFormat === 'a5';
+  const marginX = isA5 ? 8 : 10;
+  const usableW = isA5 ? 132 : 190;
+  const maxPageY = isA5 ? 196 : 282;
+
   const rawTulipas = event.roadbook?.tulipas || [];
   const inferredMode: RoadbookSpeedMode =
     options?.speedMode ||
@@ -443,24 +730,30 @@ export async function exportRoadbookOfficialPdf(
     };
   });
 
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: pageFormat });
   const cache = new Map<string, string>();
   const pngList = await Promise.all(
     tulipas.map((row) => rasterizeTulipaToPngDataUrl(row, cache))
   );
 
-  // Colunas oficiais (soma = 190mm, de x=10 a x=200)
-  const colWidths = [30, 32, 28, 40, 60];
-  const colX = [10, 40, 72, 100, 140];
+  // Colunas oficiais proporcionais (A4 = 190mm, A5 = 132mm)
+  const colWidths = isA5 ? [21, 22, 19, 28, 42] : [30, 32, 28, 40, 60];
+  const colX = [
+    marginX,
+    marginX + colWidths[0],
+    marginX + colWidths[0] + colWidths[1],
+    marginX + colWidths[0] + colWidths[1] + colWidths[2],
+    marginX + colWidths[0] + colWidths[1] + colWidths[2] + colWidths[3],
+  ];
   const headers = ['DISTÂNCIA', 'TULIPA', 'MÉDIA', 'TEMPO', 'OBSERVAÇÕES'];
 
   const drawTableHeader = (y: number): number => {
     doc.setFillColor(235, 237, 242);
     doc.setDrawColor(40, 40, 45);
     doc.setLineWidth(0.35);
-    doc.rect(10, y, 190, 7, 'FD');
+    doc.rect(marginX, y, usableW, 7, 'FD');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
+    doc.setFontSize(isA5 ? 6.2 : 7.5);
     doc.setTextColor(20, 20, 24);
     headers.forEach((h, idx) => {
       if (idx > 0) {
@@ -472,7 +765,7 @@ export async function exportRoadbookOfficialPdf(
   };
 
   let curY = drawPitstopDocumentHeader(doc, {
-    docTitle: 'Livro de Bordo Oficial',
+    docTitle: `Livro de Bordo Oficial (${pageFormat.toUpperCase()})`,
     eventName: event.name,
     dateStr: event.date,
     locationStr: event.location,
@@ -480,6 +773,7 @@ export async function exportRoadbookOfficialPdf(
       inferredMode === 'abc'
         ? 'Médias A (Grad/4x4) · B (Tur) · C (Nov)'
         : 'Média Única Oficial',
+    pageFormat,
   });
   curY = drawTableHeader(curY);
 
@@ -487,7 +781,7 @@ export async function exportRoadbookOfficialPdf(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(10);
     doc.setTextColor(80, 85, 95);
-    doc.text('Nenhuma referência cadastrada na planilha deste evento.', 105, curY + 18, {
+    doc.text('Nenhuma referência cadastrada na planilha deste evento.', marginX + usableW / 2, curY + 18, {
       align: 'center',
     });
   }
@@ -498,20 +792,22 @@ export async function exportRoadbookOfficialPdf(
     const isReset = Boolean(row.resetsOdometer || row.resetOdometer);
     const hasBothDistBadges = isReset && Boolean(row.isCalibrationMark);
 
-    const obsBlocks = buildObsRenderBlocks(doc, row.notes || '', row, colWidths[4] - 7);
+    const obsBlocks = buildObsRenderBlocks(doc, row.notes || '', row, colWidths[4] - 6);
     const hasDanger = (row.dangerLevel || 0) > 0;
     const obsContentH = obsBlocks.reduce((sum, blk) => {
       const pad = blk.kind === 'plain' ? 1.5 : 3.2;
-      return sum + blk.lines.length * 3.7 + pad;
+      return sum + blk.lines.length * (isA5 ? 3.2 : 3.7) + pad;
     }, 5);
     const neededNotesH = obsContentH + (hasDanger ? 6.8 : 2.0);
-    const minDistH = hasBothDistBadges ? 36.5 : 34.5;
-    const rowH = Math.max(minDistH, Math.min(58, neededNotesH));
+    const minDistH = isA5
+      ? hasBothDistBadges ? 29.5 : 27.5
+      : hasBothDistBadges ? 36.5 : 34.5;
+    const rowH = Math.max(minDistH, Math.min(isA5 ? 46 : 58, neededNotesH));
 
-    if (curY + rowH > 282) {
+    if (curY + rowH > maxPageY) {
       doc.addPage();
       curY = drawPitstopDocumentHeader(doc, {
-        docTitle: 'Livro de Bordo Oficial',
+        docTitle: `Livro de Bordo Oficial (${pageFormat.toUpperCase()})`,
         eventName: event.name,
         dateStr: event.date,
         locationStr: event.location,
@@ -519,6 +815,7 @@ export async function exportRoadbookOfficialPdf(
           inferredMode === 'abc'
             ? 'Médias A (Grad/4x4) · B (Tur) · C (Nov)'
             : 'Média Única Oficial',
+        pageFormat,
       });
       curY = drawTableHeader(curY);
     }
@@ -527,7 +824,7 @@ export async function exportRoadbookOfficialPdf(
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(50, 52, 58);
     doc.setLineWidth(0.32);
-    doc.rect(10, curY, 190, rowH, 'FD');
+    doc.rect(marginX, curY, usableW, rowH, 'FD');
     for (let c = 1; c < 5; c += 1) {
       doc.line(colX[c], curY, colX[c], curY + rowH);
     }
@@ -966,13 +1263,156 @@ export async function exportRoadbookOfficialPdf(
     curY += rowH;
   }
 
-  stampPageNumbers(doc, new Date().toLocaleString('pt-BR'));
+  stampPageNumbers(doc, new Date().toLocaleString('pt-BR'), pageFormat);
   const bytes = new Uint8Array(doc.output('arraybuffer'));
   await saveOrShareGeneratedFile({
-    filename: `livro_bordo_${sanitizeFileSlug(event.name)}.pdf`,
+    filename: `livro_bordo_${pageFormat}_${sanitizeFileSlug(event.name)}.pdf`,
     mimeType: 'application/pdf',
     data: bytes,
     shareTitle: `Livro de Bordo — ${event.name}`,
+  });
+}
+
+function dataUrlToUint8Array(dataUrl: string): Uint8Array {
+  const base64 = dataUrl.split(',')[1] || '';
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * Exportação Pacote Digital Brasileiro (.NBP / .RBK):
+ * ZIP com imagens PNG rasterizadas das tulipas + roadbook.xml + planilha.txt + metadata.json
+ */
+export async function exportRoadbookDigitalZipPackage(
+  event: RallyEvent,
+  options: {
+    ext: 'nbp' | 'rbk';
+    creatorMode: RoadbookCreatorMode;
+    speedMode?: RoadbookSpeedMode;
+  }
+): Promise<void> {
+  const isStage = options.creatorMode === 'velocidade';
+  const rawTulipas = isStage ? event.stageRoadbook?.tulipas || [] : event.roadbook?.tulipas || [];
+  const rawTrack = (isStage ? event.stageTrack || [] : event.officialTrack || []) as StageTrackPoint[];
+  const sections = isStage ? event.stageSections || [] : [];
+
+  const filteredTulipas = isStage
+    ? recalculateStageRoadbook(rawTulipas, sections, rawTrack).tulipas
+    : calculateRoadbookIdealTimes(
+        rawTulipas.filter((t) => !t.isHiddenSecretPc),
+        options.speedMode || event.defaultSpeedMode || 'abc'
+      );
+
+  const zip = new JSZip();
+  const imgFolder = zip.folder('images');
+  const cache = new Map<string, string>();
+  const xmlRows: string[] = [];
+  const txtRows: string[] = [];
+
+  for (let i = 0; i < filteredTulipas.length; i += 1) {
+    const row = filteredTulipas[i];
+    const refNum = i + 1;
+    const imgFileName = `REF_${String(refNum).padStart(4, '0')}.png`;
+    const pngUrl = await rasterizeTulipaToPngDataUrl(row, cache);
+    if (pngUrl && imgFolder) {
+      imgFolder.file(imgFileName, dataUrlToUint8Array(pngUrl));
+    }
+
+    const ctrl = getStageControlBadgeLabel(row.stageControlKind, row.chLabel, row.maxSpeedZvcKmh);
+    const noteClean = (row.notes || `Referência #${refNum}`).replace(/[\r\n]+/g, ' ').trim();
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    xmlRows.push(
+      `  <tulipa num="${refNum}" type="${esc(row.type || 'V')}" section="${row.section ?? 1}" km_total="${row.totalKm.toFixed(3)}" km_parcial="${(row.interKm ?? 0).toFixed(3)}" cap="${row.cap ?? ''}" lat="${row.lat.toFixed(6)}" lon="${row.lon.toFixed(6)}" vel_a="${row.avgSpeedKmhA ?? row.avgSpeedKmh ?? 0}" vel_b="${row.avgSpeedKmhB ?? row.avgSpeedKmh ?? 0}" vel_c="${row.avgSpeedKmhC ?? row.avgSpeedKmh ?? 0}" tempo="${esc(row.idealTimeStr || '0:00:00.00')}" control="${esc(ctrl || '')}" zera="${row.resetsOdometer ? '1' : '0'}" perigo="${row.dangerLevel ?? 0}" img="images/${imgFileName}" notes="${esc(noteClean)}" />`
+    );
+
+    txtRows.push(
+      `${refNum}|${row.type || 'V'}|${row.section ?? 1}|${row.totalKm.toFixed(3)}|${(row.interKm ?? 0).toFixed(3)}|${row.avgSpeedKmhA ?? row.avgSpeedKmh ?? 0}|${row.idealTimeStr || '0:00:00.00'}|${row.lat.toFixed(6)}|${row.lon.toFixed(6)}|${row.cap ?? ''}|${noteClean}`
+    );
+  }
+
+  const xmlContent = `<?xml version="1.0" encoding="UTF-8"?>\n<roadbook event="${event.name.replace(/"/g, '')}" date="${event.date}" mode="${options.creatorMode}">\n${xmlRows.join('\n')}\n</roadbook>\n`;
+  zip.file('roadbook.xml', xmlContent);
+  zip.file('planilha.txt', txtRows.join('\n'));
+  zip.file(
+    'metadata.json',
+    JSON.stringify(
+      {
+        format: `gufo-${options.ext}-v1`,
+        creatorMode: options.creatorMode,
+        eventName: event.name,
+        date: event.date,
+        odometerCalibrationFactor: event.odometerCalibrationFactor ?? 1,
+        stageSections: sections,
+        tulipasCount: filteredTulipas.length,
+        exportedAtIso: new Date().toISOString(),
+      },
+      null,
+      2
+    )
+  );
+
+  const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  await saveOrShareGeneratedFile({
+    filename: `${sanitizeFileSlug(event.name)}_${options.creatorMode}.${options.ext}`,
+    mimeType: 'application/zip',
+    data: bytes,
+    shareTitle: `Livro Digital .${options.ext.toUpperCase()} — ${event.name}`,
+  });
+}
+
+export async function exportRoadbookOpenRallyGpx(
+  event: RallyEvent,
+  creatorMode: RoadbookCreatorMode
+): Promise<void> {
+  const isStage = creatorMode === 'velocidade';
+  const tulipas = isStage ? event.stageRoadbook?.tulipas || [] : event.roadbook?.tulipas || [];
+  const track = (isStage ? event.stageTrack || [] : event.officialTrack || []) as StageTrackPoint[];
+  const sections = isStage ? event.stageSections || [] : [];
+
+  const xml = buildOpenRallyGpxXml({
+    eventName: event.name,
+    creatorMode,
+    tulipas: tulipas.filter((t) => !t.isHiddenSecretPc),
+    track,
+    sections,
+  });
+
+  await saveOrShareGeneratedFile({
+    filename: `${sanitizeFileSlug(event.name)}_${creatorMode}_openrally.gpx`,
+    mimeType: 'application/gpx+xml',
+    data: xml,
+    shareTitle: `GPX OpenRally — ${event.name}`,
+  });
+}
+
+export async function exportRoadbookKml(
+  event: RallyEvent,
+  creatorMode: RoadbookCreatorMode
+): Promise<void> {
+  const isStage = creatorMode === 'velocidade';
+  const tulipas = isStage ? event.stageRoadbook?.tulipas || [] : event.roadbook?.tulipas || [];
+  const track = (isStage ? event.stageTrack || [] : event.officialTrack || []) as StageTrackPoint[];
+  const sections = isStage ? event.stageSections || [] : [];
+
+  const xml = buildColoredStageKmlXml({
+    eventName: event.name,
+    creatorMode,
+    tulipas: tulipas.filter((t) => !t.isHiddenSecretPc),
+    track,
+    sections,
+  });
+
+  await saveOrShareGeneratedFile({
+    filename: `${sanitizeFileSlug(event.name)}_${creatorMode}.kml`,
+    mimeType: 'application/vnd.google-earth.kml+xml',
+    data: xml,
+    shareTitle: `KML Google Earth — ${event.name}`,
   });
 }
 
