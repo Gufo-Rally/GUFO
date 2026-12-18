@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { countEventsByType, filterEventsByType, getEventType } from '../src/utils/eventType';
+import { generateAutoReferencesFromRoute } from '../src/utils/rallyEngine';
+
 import {
   buildStageItinerary,
   computeAverageKmh,
@@ -373,6 +375,27 @@ check('sequência do itinerário: SS, apoio, SS repetida com deslocamentos', () 
   assert.ok(itin.rows.some((r) => r.name === 'SS Paludo' && r.peKm === 8.28));
   assert.ok(Math.abs(itin.totals.peKm - 32.76) < 0.01);
   assert.ok(itin.totals.totalKm > itin.totals.peKm);
+});
+
+check('toda entrada/cruzamento urbano gera referência (grade Paulo Bento)', () => {
+  // Rota urbana em L: leste 800 m, depois norte 800 m; cruzamentos a cada 100 m.
+  const lat0 = -27.673, lon0 = -52.350;
+  const dLat = 100 / 111320, dLon = 100 / (111320 * Math.cos(lat0 * Math.PI / 180));
+  const track = [];
+  for (let i = 0; i <= 8; i++) track.push({ lat: lat0, lon: lon0 + i * dLon, km: i * 0.1 });
+  for (let i = 1; i <= 8; i++) track.push({ lat: lat0 + i * dLat, lon: lon0 + 8 * dLon, km: 0.8 + i * 0.1 });
+  const hints = [];
+  for (let i = 1; i < 8; i++) hints.push({ lat: lat0, lon: lon0 + i * dLon, km: i * 0.1, inBearingDeg: 90, outBearingDeg: 90, roadNames: [`Rua ${i}`], wayBearingsDeg: [270, 90, 0, 180] });
+  hints.push({ lat: lat0, lon: lon0 + 8 * dLon, km: 0.8, inBearingDeg: 90, outBearingDeg: 0, roadNames: ['ERS-211'], wayBearingsDeg: [270, 0, 90] });
+  for (let i = 1; i < 8; i++) hints.push({ lat: lat0 + i * dLat, lon: lon0 + 8 * dLon, km: 0.8 + i * 0.1, inBearingDeg: 0, outBearingDeg: 0, roadNames: [`Travessa ${i}`], wayBearingsDeg: [180, 0, 90, 270] });
+  const res = generateAutoReferencesFromRoute(track as never, [], {
+    speedMode: 'single', avgSpeedKmh: 40, osmIntersections: hints, osmAvailable: true,
+  } as never);
+  // 15 cruzamentos + largada + fim
+  assert.equal(res.osmIntersectionsUsed, 15);
+  assert.equal(res.tulipas.length, 17);
+  const bends = buildBendReferences(track as never, { minTurnDeg: 45, minSpacingM: 60 });
+  assert.ok(bends.length >= 1 && Math.abs(bends[0].totalKm - 0.8) < 0.05);
 });
 
 console.log(`\n${passed} testes passaram.`);

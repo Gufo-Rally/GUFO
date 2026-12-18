@@ -3736,9 +3736,10 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         resetsOdometer: controlKind === 'ss_start',
       });
 
-      // Referências automáticas no meio da especial.
+      // Referências automáticas em TODO trecho (especial e deslocamento):
+      // toda entrada/cruzamento precisa de referência pra saber pra onde ir.
       let refRows: RoadbookTulipa[] = [];
-      if (legKind === 'SS') {
+      if (legTrack.length >= 2) {
         const legKm = endKm - (track[legStartIdx]?.km ?? 0);
         const osmRes = await fetchOsmRoadJunctionsAlongTrack(legTrack, 9000).catch(() => ({
           hints: [],
@@ -3764,18 +3765,24 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               routePointIndex:
                 typeof t.routePointIndex === 'number' ? legStartIdx + t.routePointIndex : undefined,
               stageSectionId: sec.id,
-              stageBlockKind: 'SS',
+              stageBlockKind: legKind,
               stageControlKind: 'none',
               isPc: false,
               isHiddenSecretPc: false,
               resetsOdometer: false,
             })
           );
-        if (refRows.length === 0) {
-          refRows = buildBendReferences(legTrack, {
+        // Complemento por curvas fortes: entrada onde a rota dobra mas o OSM
+        // não detectou via lateral também ganha referência.
+        {
+          const bendRows = buildBendReferences(legTrack, {
+            minTurnDeg: 45,
+            minSpacingM: 60,
             kmOffset: startKm - (legTrack[0]?.km ?? 0),
             indexOffset: legStartIdx,
-          }).map((b) =>
+          })
+            .filter((b) => !refRows.some((t) => Math.abs(t.totalKm - b.totalKm) < 0.03))
+            .map((b) =>
             makeGuidedTulipa({
               lat: b.lat,
               lon: b.lon,
@@ -3785,10 +3792,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               tulipaIcon: b.icon,
               notes: b.notes,
               stageSectionId: sec.id,
-              stageBlockKind: 'SS',
+              stageBlockKind: legKind,
               stageControlKind: 'none',
             })
           );
+          refRows = [...refRows, ...bendRows].sort((a, b) => a.totalKm - b.totalKm);
         }
       }
 
@@ -4061,7 +4069,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         // rota — antes substituía tudo e gerava zero no meio do trecho.
         const totalKm = trackForAuto[trackForAuto.length - 1]?.km ?? res.totalRouteKm;
         const nearExisting = (km: number) =>
-          stageTulipas.some((t) => Math.abs(t.totalKm - km) < 0.04);
+          stageTulipas.some((t) => Math.abs(t.totalKm - km) < 0.015);
         const secForKm = (km: number, routePointIndex?: number) => {
           const pt =
             typeof routePointIndex === 'number' ? trackForAuto[routePointIndex] : undefined;
@@ -4071,7 +4079,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           };
         };
         let fresh: RoadbookTulipa[] = res.tulipas
-          .filter((t) => t.totalKm > 0.05 && t.totalKm < totalKm - 0.05 && !nearExisting(t.totalKm))
+          .filter((t) => t.totalKm > 0.02 && t.totalKm < totalKm - 0.02 && !nearExisting(t.totalKm))
           .map((t) => ({
             ...t,
             ...secForKm(t.totalKm, t.routePointIndex),
@@ -4080,9 +4088,9 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
             isHiddenSecretPc: false,
             resetsOdometer: false,
           }));
-        if (fresh.length === 0) {
-          fresh = buildBendReferences(trackForAuto)
-            .filter((b) => !nearExisting(b.totalKm))
+        {
+          const bendFresh = buildBendReferences(trackForAuto, { minTurnDeg: 45, minSpacingM: 60 })
+            .filter((b) => !nearExisting(b.totalKm) && !fresh.some((t) => Math.abs(t.totalKm - b.totalKm) < 0.03))
             .map((b) =>
               makeGuidedTulipa({
                 lat: b.lat,
@@ -4096,6 +4104,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                 stageControlKind: 'none',
               })
             );
+          fresh = [...fresh, ...bendFresh].sort((a, b) => a.totalKm - b.totalKm);
         }
         addedRefs = fresh.length;
         const merged = [...stageTulipas, ...fresh].sort((a, b) => a.totalKm - b.totalKm);
@@ -5414,6 +5423,9 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                 )}
               </div>
 
+              {/* Rolagem única do painel: blocos + lista sempre alcançáveis,
+                  sem a lista ser espremida pelos blocos fixos acima dela. */}
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain" data-roadbook-scroll>
               {isVelocidadeMode && guidedStep && (
                 <div className="shrink-0 mx-2.5 mt-2.5 rounded-2xl border border-amber-400/50 bg-amber-400/10 p-3">
                   <div className="text-[10px] font-black uppercase tracking-wider text-amber-300">
@@ -5584,7 +5596,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                 />
               )}
 
-              <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-1.5">
+              <div className="p-2.5 space-y-1.5">
                 {(() => {
                   const pcByIdx = new Map<number, EventCheckPoint>();
                   if (!isVelocidadeMode) {
@@ -5995,6 +6007,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                     );
                   });
                 })()}
+              </div>
               </div>
             </div>
           </div>

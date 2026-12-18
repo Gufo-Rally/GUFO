@@ -1913,7 +1913,7 @@ export async function fetchOsmRoadJunctionsAlongTrack(
   const totalKm = totalMeters / 1000;
   if (totalKm > 120) return { hints: [], osmAvailable: false };
 
-  const bboxes = buildSequentialBoundingBoxes(track, 0.08, 260, 0.0016);
+  const bboxes = buildSequentialBoundingBoxes(track, 0.08, 260, 0.0024);
   const nodesById = new Map<number, { lat: number; lon: number }>();
   const waysById = new Map<number, { id: number; name?: string; nodes: number[] }>();
   let anyResponseOk = false;
@@ -1926,7 +1926,7 @@ export async function fetchOsmRoadJunctionsAlongTrack(
       const unionClauses = batch
         .map(
           (box) =>
-            `way["highway"]["highway"!~"^(footway|cycleway|steps|pedestrian|bridleway|corridor|construction|proposed)$"]["service"!~"^(parking_aisle)$"](${box.south},${box.west},${box.north},${box.east});`
+            `way["highway"]["highway"!~"^(footway|cycleway|steps|pedestrian|bridleway|corridor|construction|proposed)$"](${box.south},${box.west},${box.north},${box.east});`
         )
         .join('');
       const query = `[out:json][timeout:25][maxsize:33554432];(${unionClauses});(._;>;);out body qt;`;
@@ -2041,7 +2041,7 @@ export async function fetchOsmRoadJunctionsAlongTrack(
         }
 
         const closest = segmentToSegmentClosestGeo(rA, rB, seg.aCoord, seg.bCoord);
-        if (closest.distM >= 22) continue;
+        if (closest.distM >= 30) continue;
 
         let hitKm = Number(
           ((cumM[rIdx] + closest.rT * (cumM[rIdx + 1] - cumM[rIdx])) / 1000).toFixed(3)
@@ -2089,9 +2089,9 @@ export async function fetchOsmRoadJunctionsAlongTrack(
 
         if (distToA >= 3 || seg.aIdx > 0) {
           const startIdx = distToA >= 3 ? seg.aIdx + 1 : seg.aIdx;
-          const dirCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, -1, proj, nodesById, 16);
-          const midCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, -1, proj, nodesById, 30);
-          const farCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, -1, proj, nodesById, 46);
+          const dirCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, -1, proj, nodesById, 12);
+          const midCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, -1, proj, nodesById, 22);
+          const farCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, -1, proj, nodesById, 34);
           if (dirCoord && midCoord && farCoord) {
             armChecks.push({ dirCoord, midCoord, farCoord });
           }
@@ -2099,9 +2099,9 @@ export async function fetchOsmRoadJunctionsAlongTrack(
 
         if (distToB >= 3 || seg.bIdx < w.nodes.length - 1) {
           const startIdx = distToB >= 3 ? seg.bIdx - 1 : seg.bIdx;
-          const dirCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, 1, proj, nodesById, 16);
-          const midCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, 1, proj, nodesById, 30);
-          const farCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, 1, proj, nodesById, 46);
+          const dirCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, 1, proj, nodesById, 12);
+          const midCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, 1, proj, nodesById, 22);
+          const farCoord = sampleWayPointAtDistanceM(w.nodes, startIdx, 1, proj, nodesById, 34);
           if (dirCoord && midCoord && farCoord) {
             armChecks.push({ dirCoord, midCoord, farCoord });
           }
@@ -2129,8 +2129,8 @@ export async function fetchOsmRoadJunctionsAlongTrack(
             Math.min(totalKm, hitKm + 0.30)
           );
           if (
-            midDistToTrack <= Math.min(8.5, arm.midCoord.walkedM * 0.36) ||
-            farDistToTrack <= Math.min(10.5, arm.farCoord.walkedM * 0.36)
+            midDistToTrack <= Math.min(6, arm.midCoord.walkedM * 0.3) ||
+            farDistToTrack <= Math.min(7.5, arm.farCoord.walkedM * 0.3)
           ) {
             continue;
           }
@@ -2138,12 +2138,12 @@ export async function fetchOsmRoadJunctionsAlongTrack(
           const armBearing = computeLocalBearingDeg(proj, arm.dirCoord);
           const distFromExit = Math.abs(normalizeSignedAngleDeg(armBearing - outBearingDeg));
           const distFromOrigin = Math.abs(normalizeSignedAngleDeg(armBearing - originCompass));
-          if (distFromExit < 15 || distFromOrigin < 18) continue;
+          if (distFromExit < 12 || distFromOrigin < 14) continue;
 
           const relToIn = Math.abs(normalizeSignedAngleDeg(armBearing - inBearingDeg));
           const relToOut = Math.abs(normalizeSignedAngleDeg(armBearing - outBearingDeg));
           const isSideRoadAngle =
-            (relToIn >= 15 && relToIn <= 160) || (relToOut >= 15 && relToOut <= 160);
+            (relToIn >= 12 && relToIn <= 165) || (relToOut >= 12 && relToOut <= 165);
           const isStraightContinuation = effectiveAbsTurnDeg >= 40 && relToIn <= 25;
 
           if (isSideRoadAngle || isStraightContinuation) {
