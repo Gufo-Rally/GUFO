@@ -209,6 +209,34 @@ check('validação: ambulância e chicane', () => {
 });
 
 
+check('validação: pendências na ordem com destino do ajuste', () => {
+  const sections = [
+    section({ id: 'd1', blockKind: 'DESL', name: 'Deslocamento 1', timeAllowedStr: '00:35' }),
+    section({ id: 'ss1', blockKind: 'SS', name: 'SS Infovia', timeAllowedStr: '00:30' }),
+    section({ id: 'd2', blockKind: 'DESL', name: 'Deslocamento 2', timeAllowedStr: '00:35' }),
+    section({ id: 'ss2', blockKind: 'SS', name: 'Sicredi', timeAllowedStr: '00:30' }),
+  ];
+  const rows = [
+    tulipa({ tulipa: 1, totalKm: 0, stageSectionId: 'd1', stageControlKind: 'service_park' }),
+    tulipa({ tulipa: 2, totalKm: 20.35, stageSectionId: 'd1' }),
+    tulipa({ tulipa: 3, totalKm: 20.4, stageSectionId: 'ss1' }),
+    tulipa({ tulipa: 4, totalKm: 28.9, stageSectionId: 'ss1', stageControlKind: 'flying_finish' }),
+    tulipa({ tulipa: 5, totalKm: 29, stageSectionId: 'd2' }),
+    tulipa({ tulipa: 6, totalKm: 35.5, stageSectionId: 'd2' }),
+    tulipa({ tulipa: 7, totalKm: 35.6, stageSectionId: 'ss2' }),
+    tulipa({ tulipa: 8, totalKm: 58.13, stageSectionId: 'ss2' }),
+  ];
+  const issues = validateStageRoadbookIntegrity(rows, sections);
+  assert.deepEqual(
+    issues.map((i) => i.fixControlKind),
+    ['ch', 'ss_start', 'stop', 'ch', 'ss_start', 'flying_finish']
+  );
+  assert.equal(issues[0].anchorKm, 20.35);
+  assert.equal(issues[1].anchorKm, 20.4);
+  assert.ok(issues.every((i) => i.fixLabel && typeof i.anchorKm === 'number'));
+});
+
+
 check('tempos SS: parse e formato mm:ss.cc / hh:mm:ss.cc', () => {
   assert.equal(parseStageTime('6:58.71'), 418.71);
   assert.equal(parseStageTime('06:58,71'), 418.71);

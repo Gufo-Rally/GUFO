@@ -20,6 +20,8 @@ interface StageSectionPanelProps {
   /** Média calculada do bloco ativo (distância total do trecho / tempo permitido). */
   activeSectionAverageKmh?: number | null;
   validationIssues: StageValidationIssue[];
+  /** Clicar numa pendência leva ao local do ajuste e arma o controle que falta. */
+  onValidationIssueClick?: (issue: StageValidationIssue) => void;
   totalEtapaKm: number;
 }
 
@@ -42,6 +44,7 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
   onDuplicateSection,
   activeSectionAverageKmh,
   validationIssues,
+  onValidationIssueClick,
   totalEtapaKm,
 }) => {
   const [editingHeaderOpen, setEditingHeaderOpen] = useState(false);
@@ -359,20 +362,25 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
         <div className="rounded-xl bg-rose-950/60 border border-rose-500/50 px-2.5 py-1.5 space-y-1">
           <div className="flex items-center gap-1.5 text-[10px] font-black uppercase text-rose-300">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span>Validação CBA/FIA ({validationIssues.length} pendência{validationIssues.length > 1 ? 's' : ''})</span>
+            <span>Validação CBA/FIA ({validationIssues.length} pendência{validationIssues.length > 1 ? 's' : ''}) — na ordem, clique para ajustar</span>
           </div>
           <div className="space-y-0.5">
             {validationIssues.map((issue) => (
               <button
                 key={issue.id}
                 type="button"
+                title={issue.fixLabel ? `Ir para o local do ajuste e ${issue.fixLabel.toLowerCase()}` : 'Ir para o local do ajuste'}
                 onClick={() => {
-                  if (issue.sectionId) onSelectSection(issue.sectionId);
+                  if (onValidationIssueClick) onValidationIssueClick(issue);
+                  else if (issue.sectionId) onSelectSection(issue.sectionId);
                 }}
-                className="w-full text-left text-[10px] font-semibold text-rose-100/90 hover:text-white flex items-center gap-1.5"
+                className="w-full text-left text-[10px] font-semibold text-rose-100/90 hover:text-white hover:bg-rose-500/15 rounded-lg px-1.5 py-1 flex items-center gap-1.5 transition"
               >
                 <span className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" />
-                <span className="truncate">{issue.message}</span>
+                <span className="flex-1 min-w-0">{issue.message}</span>
+                <span className="shrink-0 text-[9px] font-black uppercase text-amber-300 whitespace-nowrap">
+                  {issue.fixLabel ? `${issue.fixLabel} →` : 'Ir para o ajuste →'}
+                </span>
               </button>
             ))}
           </div>

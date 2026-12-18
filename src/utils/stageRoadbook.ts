@@ -26,6 +26,12 @@ export interface StageValidationIssue {
   sectionName: string;
   blockKind: StageBlockKind;
   message: string;
+  /** Controle que falta: clicar na pendência arma a colocação dele. */
+  fixControlKind?: StageControlKind;
+  /** Rótulo curto do ajuste (ex.: "Colocar CH"). */
+  fixLabel?: string;
+  /** Km aproximado onde o ajuste deve ser feito (centraliza o mapa). */
+  anchorKm?: number;
 }
 
 export function calibrationPctToFactor(calibrationPct: number): number {
@@ -354,6 +360,11 @@ export function validateStageRoadbookIntegrity(
   sections.forEach((sec) => {
     const rows = tulipas.filter((t) => t.stageSectionId === sec.id);
     if (rows.length === 0) return;
+    const sorted = [...rows].sort((a, b) => a.totalKm - b.totalKm);
+    const firstKm = sorted[0].totalKm;
+    const lastKm = sorted[sorted.length - 1].totalKm;
+    const kmOf = (kind: StageControlKind) =>
+      sorted.find((t) => resolveControlKind(t) === kind)?.totalKm;
 
     const controls = rows.map(resolveControlKind);
     if (sec.blockKind === 'DESL') {
@@ -366,6 +377,7 @@ export function validateStageRoadbookIntegrity(
           sectionName: sec.name,
           blockKind: 'DESL',
           message: `Deslocamento "${sec.name}" aberto sem fechamento por CH (Controle Horário).`,
+          fixControlKind: 'ch', fixLabel: 'Colocar CH', anchorKm: lastKm,
         });
       }
     } else if (sec.blockKind === 'SS') {
@@ -380,6 +392,7 @@ export function validateStageRoadbookIntegrity(
           sectionName: sec.name,
           blockKind: 'SS',
           message: `Especial "${sec.name}" sem marcação de Largada SS para apuração exata da distância.`,
+          fixControlKind: 'ss_start', fixLabel: 'Colocar Largada SS', anchorKm: firstKm,
         });
       }
       if (!hasFlyingFinish && !hasStop) {
@@ -390,6 +403,7 @@ export function validateStageRoadbookIntegrity(
           sectionName: sec.name,
           blockKind: 'SS',
           message: `Especial "${sec.name}" sem Chegada Lançada (Flying Finish) e STOP de fechamento.`,
+          fixControlKind: 'flying_finish', fixLabel: 'Colocar Chegada Lançada', anchorKm: lastKm,
         });
       } else if (!hasFlyingFinish) {
         issues.push({
@@ -399,6 +413,7 @@ export function validateStageRoadbookIntegrity(
           sectionName: sec.name,
           blockKind: 'SS',
           message: `Especial "${sec.name}" possui STOP, mas falta marcar a Chegada Lançada (Flying Finish).`,
+          fixControlKind: 'flying_finish', fixLabel: 'Colocar Chegada Lançada', anchorKm: kmOf('stop') ?? lastKm,
         });
       } else if (!hasStop) {
         issues.push({
@@ -408,6 +423,7 @@ export function validateStageRoadbookIntegrity(
           sectionName: sec.name,
           blockKind: 'SS',
           message: `Especial "${sec.name}" possui Chegada Lançada, mas falta o controle STOP obrigatório.`,
+          fixControlKind: 'stop', fixLabel: 'Colocar STOP', anchorKm: kmOf('flying_finish') ?? lastKm,
         });
       }
     } else if (sec.blockKind === 'ZVC') {
@@ -420,6 +436,7 @@ export function validateStageRoadbookIntegrity(
           sectionName: sec.name,
           blockKind: 'ZVC',
           message: `Zona de Velocidade Controlada "${sec.name}" sem marcação de Fim ZVC.`,
+          fixControlKind: 'zvc_end', fixLabel: 'Colocar Fim ZVC', anchorKm: lastKm,
         });
       }
     }
@@ -440,6 +457,7 @@ export function validateStageRoadbookIntegrity(
           sectionName: sec.name,
           blockKind: 'SS',
           message: `Especial "${sec.name}" sem ambulância marcada após a largada SS.`,
+          fixControlKind: 'ambulance', fixLabel: 'Colocar Ambulância', anchorKm: kmOf('ss_start') ?? firstKm,
         });
       }
       if (stopIdx >= 0 && chicaneIdx < 0) {
@@ -450,6 +468,7 @@ export function validateStageRoadbookIntegrity(
           sectionName: sec.name,
           blockKind: 'SS',
           message: `Especial "${sec.name}" com STOP sem chicane de redução antes do controle.`,
+          fixControlKind: 'chicane', fixLabel: 'Colocar Chicane', anchorKm: kmOf('stop') ?? lastKm,
         });
       }
       if (stopIdx >= 0 && chicaneIdx > stopIdx) {
@@ -460,6 +479,7 @@ export function validateStageRoadbookIntegrity(
           sectionName: sec.name,
           blockKind: 'SS',
           message: `Chicane da especial "${sec.name}" está depois do STOP: ela deve ficar antes do controle.`,
+          anchorKm: kmOf('chicane') ?? lastKm,
         });
       }
     }
@@ -480,6 +500,7 @@ export function validateStageRoadbookIntegrity(
         sectionName: sec.name,
         blockKind: sec.blockKind,
         message: `Trecho "${sec.name}" com distância conhecida sem tempo permitido: média não calculada.`,
+        anchorKm: firstKm,
       });
     }
     const secAvg = computeAverageKmh(secSpanKm, secTimeMin);
@@ -494,6 +515,7 @@ export function validateStageRoadbookIntegrity(
           sectionName: sec.name,
           blockKind: sec.blockKind,
           message: `Média impossível no trecho "${sec.name}": ${secAvg.toFixed(2)} km/h. Confira distância e tempo permitido.`,
+          anchorKm: firstKm,
         });
       } else if (secAvg > warningLimit) {
         issues.push({
@@ -503,6 +525,7 @@ export function validateStageRoadbookIntegrity(
           sectionName: sec.name,
           blockKind: sec.blockKind,
           message: `Média alta no trecho "${sec.name}": ${secAvg.toFixed(2)} km/h. Confira distância e tempo permitido.`,
+          anchorKm: firstKm,
         });
       }
     }
@@ -527,9 +550,28 @@ export function validateStageRoadbookIntegrity(
       sectionName: sec?.name || 'Trecho',
       blockKind: 'ZVC',
       message: `Início de ZVC marcado em "${sec?.name || 'Trecho'}" sem referência de Fim de ZVC.`,
+      fixControlKind: 'zvc_end', fixLabel: 'Colocar Fim ZVC',
+      anchorKm: tulipas.filter((t) => t.stageSectionId === sec?.id).sort((a, b) => b.totalKm - a.totalKm)[0]?.totalKm,
     });
   }
 
+  // Ordem certa: ordem dos blocos, depois km do ajuste, depois a ordem
+  // natural dos controles no trecho (CH/Largada → Ambulância → Chegada →
+  // Chicane → STOP). É a fila que o fluxo guiado segue.
+  const priority: Partial<Record<StageControlKind, number>> = {
+    ch: 0, ss_start: 1, ambulance: 2, flying_finish: 3, chicane: 4, stop: 5, zvc_end: 6,
+  };
+  const secIndex = new Map(sections.map((sec, i) => [sec.id, i]));
+  issues.sort((a, b) => {
+    const sa = secIndex.get(a.sectionId || '') ?? 999;
+    const sb = secIndex.get(b.sectionId || '') ?? 999;
+    if (sa !== sb) return sa - sb;
+    const ka = a.anchorKm ?? Infinity;
+    const kb = b.anchorKm ?? Infinity;
+    if (Math.abs(ka - kb) > 0.001) return ka - kb;
+    return (priority[a.fixControlKind as StageControlKind] ?? 9) -
+      (priority[b.fixControlKind as StageControlKind] ?? 9);
+  });
   return issues;
 }
 

@@ -100,6 +100,7 @@ import {
   recalculateStageTrackDistances,
   validateStageRoadbookIntegrity,
   type StageTrackPoint,
+  type StageValidationIssue,
 } from '../utils/stageRoadbook';
 import {
   buildBendReferences,
@@ -3551,7 +3552,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     }
   };
 
-  const handleQuickInsertStageControl = (controlKind: StageControlKind) => {
+  const handleQuickInsertStageControl = (controlKind: StageControlKind, sectionOverrideId?: string) => {
     const iconMap: Record<StageControlKind, TulipaIconKind> = {
       none: 'straight',
       ch: 'fia_ch',
@@ -3566,9 +3567,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       chicane: 'fia_chicane',
       parc_ferme: 'fia_parc_ferme',
     };
-    const chLabel = controlKind === 'ch' ? activeStageSection?.chCode || 'CH' : undefined;
+    const targetSection =
+      stageSections.find((sec) => sec.id === sectionOverrideId) || activeStageSection;
+    const chLabel = controlKind === 'ch' ? targetSection?.chCode || 'CH' : undefined;
     const zvcSpeed =
-      controlKind === 'zvc_start' ? activeStageSection?.maxSpeedZvcKmh || 40 : undefined;
+      controlKind === 'zvc_start' ? targetSection?.maxSpeedZvcKmh || 40 : undefined;
     const badge = getStageControlBadgeLabel(controlKind, chLabel, zvcSpeed) || 'Controle FIA';
     armPlacement(badge, (coord, anchor) => {
       insertQuickTulipa(iconMap[controlKind], undefined, undefined, {
@@ -3583,10 +3586,62 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     });
   };
 
+
+  // Clicar numa pendência da Validação CBA/FIA leva ao local do ajuste:
+  // seleciona o bloco, centraliza o mapa no km da pendência e arma a
+  // colocação do controle que falta (CH, Largada, Chegada, STOP...).
+  const handleValidationIssueClick = (issue: StageValidationIssue) => {
+    if (issue.sectionId) setActiveStageSectionId(issue.sectionId);
+    setSurveyStageMode('place_refs');
+    setMobilePane('map');
+    const targetKm = issue.anchorKm;
+    let coord: { lat: number; lon: number } | null = null;
+    if (typeof targetKm === 'number') {
+      let best: StageTrackPoint | null = null;
+      let bestDiff = Infinity;
+      stageTrack.forEach((pt) => {
+        const d = Math.abs(pt.km - targetKm);
+        if (d < bestDiff) { bestDiff = d; best = pt; }
+      });
+      if (best) coord = { lat: (best as StageTrackPoint).lat, lon: (best as StageTrackPoint).lon };
+      if (!coord) {
+        const row = [...stageTulipas].sort(
+          (a, b) => Math.abs(a.totalKm - targetKm) - Math.abs(b.totalKm - targetKm)
+        )[0];
+        if (row) coord = { lat: row.lat, lon: row.lon };
+      }
+    }
+    if (!coord && issue.sectionId) {
+      const row = stageTulipas.find((t) => t.stageSectionId === issue.sectionId);
+      if (row) coord = { lat: row.lat, lon: row.lon };
+    }
+    if (coord) {
+      mapRef.current?.setView([coord.lat, coord.lon], Math.max(mapRef.current.getZoom(), 16), { animate: true });
+      setLastCoord(coord);
+    }
+    if (issue.fixControlKind) {
+      handleQuickInsertStageControl(issue.fixControlKind, issue.sectionId);
+    } else {
+      setSavedToast(`Ajuste em "${issue.sectionName}": ${issue.message}`);
+      window.setTimeout(() => setSavedToast(''), 3800);
+    }
+  };
+
   // ===== Fluxo guiado velocidade: Parque → Largada → Chegada → Largada… → Parque
   // Blocos DESL/SS nascem da sequência de controles; rota por estradas (OSRM)
   // entre pontos consecutivos; referências automáticas dentro da especial.
   const guidedStep = isVelocidadeMode ? deriveGuidedNextStep(stageTulipas) : null;
+  // Pendência vencida (a rota já passou dela e seguiu para os próximos
+  // blocos) vem ANTES do próximo passo guiado: é o ajuste na ordem certa,
+  // não pedir a próxima largada com erro aberto atrás.
+  const routeMaxKm = stageTrack.length > 0
+    ? stageTrack[stageTrack.length - 1].km
+    : stageTulipas[stageTulipas.length - 1]?.totalKm ?? 0;
+  const overdueIssue = isVelocidadeMode
+    ? stageValidationIssues.find(
+        (i) => i.fixControlKind && typeof i.anchorKm === 'number' && i.anchorKm < routeMaxKm - 0.05
+      ) || null
+    : null;
   const [guidedBusy, setGuidedBusy] = useState(false);
   const [guidedSsName, setGuidedSsName] = useState('');
   const guidedSsNameRef = useRef('');
@@ -5493,8 +5548,24 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain" data-roadbook-scroll>
               {isVelocidadeMode && guidedStep && (
                 <div className="shrink-0 mx-2 mt-2 rounded-xl border border-amber-400/50 bg-amber-400/10 p-2">
+                  {overdueIssue && (
+                    <div className="mb-2 rounded-lg border border-rose-500/50 bg-rose-950/50 p-2">
+                      <div className="text-[10px] font-black uppercase text-rose-300">
+                        ⚠️ Ajuste antes de continuar (na ordem)
+                      </div>
+                      <div className="text-[12px] font-bold text-rose-100 mt-0.5">{overdueIssue.message}</div>
+                      <button
+                        type="button"
+                        onClick={() => handleValidationIssueClick(overdueIssue)}
+                        className="mt-1.5 min-h-[32px] px-3 rounded-xl bg-[#DC2626] hover:bg-red-500 text-[11px] font-black uppercase text-white"
+                        title="Centraliza o mapa no local e arma a colocação do controle que falta"
+                      >
+                        📍 {overdueIssue.fixLabel || 'Ir para o ajuste'}
+                      </button>
+                    </div>
+                  )}
                   <div className="text-[13px] font-black text-[var(--text-primary)]" title={guidedStep.hint}>
-                    🏁 {guidedStep.title}
+                    🏁 {overdueIssue ? `Depois: ${guidedStep.title}` : guidedStep.title}
                   </div>
                   {guidedStep.kind === 'ss_start' && (
                     <input
@@ -5644,6 +5715,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                       : null
                   }
                   validationIssues={stageValidationIssues}
+                  onValidationIssueClick={handleValidationIssueClick}
                   totalEtapaKm={
                     stageTrack.length > 0
                       ? stageTrack[stageTrack.length - 1].km
