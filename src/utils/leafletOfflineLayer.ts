@@ -73,6 +73,7 @@ export function createPitStopOfflineTileLayer(
     maxZoom: 20,
     tileSize: 256,
     keepBuffer: 3,
+    className: layerKind === 'streets' ? 'gufo-streets-tiles' : undefined,
     updateWhenZooming: false,
     attribution:
       layerKind === 'streets'

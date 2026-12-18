@@ -259,7 +259,7 @@ async function fetchOsrmRoadRoute(
   if (cached) return cached;
 
   const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), 8000);
+  const timer = window.setTimeout(() => ctrl.abort(), 3000);
   try {
     const url = `https://router.project-osrm.org/route/v1/driving/${p1.lon},${p1.lat};${p2.lon},${p2.lat}?overview=full&geometries=geojson`;
     const res = await fetch(url, { signal: ctrl.signal });
@@ -3689,7 +3689,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         ? stageSections.map((s) => (s.id === sec.id ? sec : s))
         : [...stageSections, sec];
 
-      const roadPts = await fetchOsrmRoadRoute(prev, dest);
+      // Preview instantâneo: linha reta + controle NA HORA do toque; OSRM
+      // refina em segundo plano (timeout 3s) sem travar a UI nem gerar
+      // referências. Se ele ajustar a rota antes, o refinamento é descartado.
+      const ssNameAtPlace = guidedSsNameRef.current.trim();
+      const commitLeg = (roadPts: Array<{ lat: number; lon: number }>, isPreview = false) => {
       const baseTrack = stageTrack.length > 0 ? stageTrack : [
         { lat: prev.lat, lon: prev.lon, km: prev.totalKm, stageSectionId: prev.stageSectionId, stageBlockKind: prev.stageBlockKind } as StageTrackPoint,
       ];
@@ -3732,7 +3736,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               : 'fia_service_park',
         notes:
           controlKind === 'ss_start'
-            ? `LARGADA ${guidedSsNameRef.current.trim() || `SS${step.ssNumber}`}`
+            ? `LARGADA ${ssNameAtPlace || `SS${step.ssNumber}`}`
             : controlKind === 'flying_finish'
               ? `CHEGADA LANÇADA ${secName}`
               : step.kind === 'park_stop'
@@ -3748,10 +3752,12 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       setStageSections(res.sections);
       setStageTrack(track);
       setStageTulipas(enrichTulipasWithRouteCap(res.tulipas, track, true));
-      setStageAnchors((prevAnchors) => [
-        ...prevAnchors,
-        { id: makeAnchorId(), lat: dest.lat, lon: dest.lon, stageSectionId: sec.id, stageBlockKind: legKind },
-      ]);
+      if (isPreview) {
+        setStageAnchors((prevAnchors) => [
+          ...prevAnchors,
+          { id: makeAnchorId(), lat: dest.lat, lon: dest.lon, stageSectionId: sec.id, stageBlockKind: legKind },
+        ]);
+      }
       setActiveStageSectionId(sec.id);
       setOdoKm(endKm);
       if (step.kind === 'flying_finish') { guidedSsNameRef.current = ''; setGuidedSsName(''); }
@@ -3762,6 +3768,21 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           : `${secName} criado (${(endKm - (track[legStartIdx]?.km ?? 0)).toFixed(2)} km). ${next.title}.`
       );
       window.setTimeout(() => setSavedToast(''), 3800);
+        return track;
+      };
+      const previewTrack = commitLeg([prev, dest], true);
+      setGuidedBusy(false);
+      void fetchOsrmRoadRoute(prev, dest).then((roadPts) => {
+        if (roadPts.length < 3) return;
+        const cur = stageTrackRef.current;
+        const untouched =
+          cur.length === previewTrack.length &&
+          Math.abs((cur[cur.length - 1]?.km ?? 0) - (previewTrack[previewTrack.length - 1]?.km ?? 0)) < 0.001 &&
+          cur[cur.length - 1]?.lat === previewTrack[previewTrack.length - 1]?.lat &&
+          cur[cur.length - 1]?.lon === previewTrack[previewTrack.length - 1]?.lon;
+        if (untouched) commitLeg(roadPts);
+      });
+      return;
     } finally {
       setGuidedBusy(false);
     }
@@ -3832,9 +3853,10 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         from: { lat: number; lon: number },
         to: { lat: number; lon: number },
         sec: StageSectionHeader,
-        kind: StageBlockKind
+        kind: StageBlockKind,
+        preFetched?: Array<{ lat: number; lon: number }>
       ) => {
-        const road = await fetchOsrmRoadRoute(from, to);
+        const road = preFetched ?? (await fetchOsrmRoadRoute(from, to));
         const pts = road.slice(1).map((pt) => ({
           lat: pt.lat, lon: pt.lon, km: 0, speedKmh: tAvg, stageSectionId: sec.id, stageBlockKind: kind,
         }));
@@ -3844,14 +3866,15 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         return { startIdx, endIdx: track.length - 1, endKm: track[track.length - 1].km };
       };
 
-      const desl = await appendLeg(prev, srcStart, deslSec, 'DESL');
+      const [deslRoad, ssRoad] = await Promise.all([fetchOsrmRoadRoute(prev, srcStart), fetchOsrmRoadRoute(srcStart, srcFinish)]);
+      const desl = await appendLeg(prev, srcStart, deslSec, 'DESL', deslRoad);
       const startRow = makeGuidedTulipa({
         lat: track[desl.endIdx].lat, lon: track[desl.endIdx].lon, totalKm: desl.endKm,
         routePointIndex: desl.endIdx, stageSectionId: deslSec.id, stageBlockKind: 'DESL',
         stageControlKind: 'ss_start', tulipaIcon: 'fia_ss_start',
         notes: `LARGADA ${newName}`, resetsOdometer: true,
       });
-      const ss = await appendLeg(srcStart, srcFinish, ssSec, 'SS');
+      const ss = await appendLeg(srcStart, srcFinish, ssSec, 'SS', ssRoad);
       const finishRow = makeGuidedTulipa({
         lat: track[ss.endIdx].lat, lon: track[ss.endIdx].lon, totalKm: ss.endKm,
         routePointIndex: ss.endIdx, stageSectionId: ssSec.id, stageBlockKind: 'SS',

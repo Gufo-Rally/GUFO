@@ -357,6 +357,11 @@ body.pitstop-map-fullscreen footer {
   display: none !important;
 }
 
+/* Estradas OSM mais visíveis (mesmo provedor, só contraste) */
+.gufo-streets-tiles canvas {
+  filter: contrast(1.18) saturate(1.35) brightness(0.99);
+}
+
 .pitstop-leaflet-dark-tiles .leaflet-tile-pane {
   filter: invert(93%) hue-rotate(180deg) brightness(95%) contrast(94%) saturate(85%);
 }
