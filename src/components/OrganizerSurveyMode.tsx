@@ -3828,11 +3828,50 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     }
   };
 
+  // Âncora já traçada como ponto do fluxo guiado: insere só o controle
+  // naquele km exato, sem criar ponto novo nem duplicar o trecho.
+  const placeGuidedPointAtExistingAnchor = (coord: { lat: number; lon: number }): boolean => {
+    if (!guidedStep || guidedStep.finished || guidedBusy) return false;
+    const step = guidedStep;
+    const controls = guidedFlowControls(stageTulipas);
+    const prev = controls[controls.length - 1];
+    let bestIdx = -1; let bestDist = Infinity;
+    stageTrack.forEach((pt, i) => {
+      const d = haversineMeters(coord.lat, coord.lon, pt.lat, pt.lon);
+      if (d < bestDist) { bestDist = d; bestIdx = i; }
+    });
+    if (bestIdx < 0 || bestDist > 60) return false;
+    const pt = stageTrack[bestIdx];
+    if (prev && pt.km <= prev.totalKm + 0.02) return false;
+    const controlKind: StageControlKind =
+      step.kind === 'ss_start' ? 'ss_start' : step.kind === 'flying_finish' ? 'flying_finish' : 'service_park';
+    const ssName = guidedSsNameRef.current.trim() ||
+      (step.kind === 'flying_finish'
+        ? [...stageTulipas].reverse().find((t) => t.stageControlKind === 'ss_start')?.notes?.replace(/^LARGADA\s+/i, '').trim() || `SS${step.ssNumber}`
+        : `SS${step.ssNumber}`);
+    const row = makeGuidedTulipa({
+      lat: pt.lat, lon: pt.lon, totalKm: pt.km, routePointIndex: bestIdx,
+      stageSectionId: pt.stageSectionId, stageBlockKind: pt.stageBlockKind,
+      stageControlKind: controlKind,
+      tulipaIcon: controlKind === 'ss_start' ? 'fia_ss_start' : controlKind === 'flying_finish' ? 'fia_flying_finish' : 'fia_service_park',
+      notes: controlKind === 'ss_start' ? `LARGADA ${ssName}` : controlKind === 'flying_finish' ? `CHEGADA LANÇADA ${ssName}` : 'PARQUE DE APOIO',
+      resetsOdometer: controlKind === 'ss_start',
+    });
+    const rows = [...stageTulipas, row].sort((a, b) => a.totalKm - b.totalKm);
+    const res = recalculateStageRoadbook(rows, stageSections, stageTrack);
+    setStageTulipas(enrichTulipasWithRouteCap(res.tulipas, stageTrack, true));
+    if (step.kind === 'flying_finish') { guidedSsNameRef.current = ''; setGuidedSsName(''); }
+    const next = deriveGuidedNextStep(res.tulipas);
+    setSavedToast(`${step.title.replace('Toque onde fica a ', '')} marcada neste ponto (km ${pt.km.toFixed(3)}). ${next.title}.`);
+    window.setTimeout(() => setSavedToast(''), 3800);
+    return true;
+  };
+
   const armGuidedStep = () => {
     if (!guidedStep || guidedStep.finished) return;
     const step = guidedStep;
     armPlacement(step.title, (coord) => {
-      void placeGuidedPoint(step, coord);
+      if (!placeGuidedPointAtExistingAnchor(coord)) void placeGuidedPoint(step, coord);
     });
   };
 
@@ -5162,6 +5201,24 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                       )}
 
                       <div className="flex flex-col gap-1.5">
+                        {isVelocidadeMode && guidedStep && !guidedStep.finished && routePointMenu.anchorIdx !== null && (
+                          <button
+                            type="button"
+                            disabled={guidedBusy}
+                            onClick={() => {
+                              const coord = { lat: routePointMenu.lat, lon: routePointMenu.lon };
+                              setRoutePointMenu(null);
+                              setTappedCoord(null);
+                              if (!placeGuidedPointAtExistingAnchor(coord)) {
+                                void placeGuidedPoint(guidedStep, coord);
+                              }
+                            }}
+                            className="w-full min-h-[40px] px-2.5 rounded-xl bg-[#DC2626] hover:bg-red-500 text-white text-xs font-black flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                          >
+                            <Flag className="w-4 h-4 shrink-0" />
+                            <span>{guidedStep.kind === 'flying_finish' ? `🏁 Chegada da SS${guidedStep.ssNumber} aqui` : guidedStep.kind === 'ss_start' ? `🏁 Largada da SS${guidedStep.ssNumber} aqui` : '🏁 Parque de Apoio aqui'}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
