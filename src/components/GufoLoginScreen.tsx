@@ -24,7 +24,7 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
   const secretTapCountRef = useRef(0);
   const secretTapTimerRef = useRef<number | null>(null);
 
-  const gifSrc = `${import.meta.env.BASE_URL}assets/gufo-login.gif`;
+  const mascotSrc = `${import.meta.env.BASE_URL}assets/gufo-login.png`;
 
   useEffect(() => {
     return () => {
@@ -74,31 +74,15 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
 
   return (
     <div className="relative flex min-h-dvh flex-col justify-end overflow-hidden bg-black px-4 pt-safe pb-safe text-[var(--ps-text)]">
-      {/* GUFO com caderno (GIF transparente, balançando), corpo inteiro
-          integrado ao fundo preto, acima dos textos — sem quadrado */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 flex justify-center pt-safe"
-      >
-        <img
-          src={gifSrc}
-          alt=""
-          draggable={false}
-          className="h-[54dvh] max-h-[560px] w-auto max-w-[92vw] object-contain drop-shadow-[0_18px_36px_rgba(0,0,0,0.65)]"
-        />
-      </div>
-      {/* Degradê suave para preto na parte inferior, atrás dos textos */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            'radial-gradient(85% 60% at 50% 30%, rgba(255,255,255,0.06) 0%, transparent 60%), linear-gradient(to bottom, transparent 52%, rgba(0,0,0,0.65) 78%, #000 94%)',
-        }}
-      />
-
       {/* Conteúdo: logo original logo acima do card de login original */}
       <main className="relative z-10 mx-auto flex w-full max-w-md flex-col items-center py-4">
+        {/* GUFO com caderno: pequeno, fixo, sem fundo, acima do logo */}
+        <img
+          src={mascotSrc}
+          alt=""
+          draggable={false}
+          className="mb-2 h-[190px] w-auto max-w-[70vw] object-contain drop-shadow-[0_14px_28px_rgba(0,0,0,0.65)]"
+        />
         {/* Logotipo Tipográfico Emblema Motorsport GUFO RALLY */}
         <div className="flex justify-center">
           <GufoWordmark variant="hero" align="center" />

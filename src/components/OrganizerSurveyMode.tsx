@@ -978,6 +978,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     label: string;
     run: (coord: { lat: number; lon: number }, anchor: RoutePassageMatch | null) => void;
   } | null>(null);
+  const cancelPendingPlacementRef = useRef<(() => void) | null>(null);
 
   // Popover ⚡ PCs Auto & Gerador 🪄 Criar Referências
   const [showAutoPcPopover, setShowAutoPcPopover] = useState(false);
@@ -1022,6 +1023,118 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   stageTrackRef.current = stageTrack;
   const activeTulipasRef = useRef(activeTulipas);
   activeTulipasRef.current = activeTulipas;
+
+  // DESFAZER GLOBAL do criador: histórico de snapshots (rota + tulipas +
+  // blocos + âncoras) de qualquer ação — inserir controle/tulipa, ponto de
+  // rota, editar, excluir — visível em todas as etapas, não só em Traçar Rota.
+  type SurveySnapshot = {
+    tulipas: RoadbookTulipa[];
+    stageTulipas: RoadbookTulipa[];
+    officialTrack: Array<{ lat: number; lon: number; km: number; speedKmh?: number }>;
+    stageTrack: StageTrackPoint[];
+    officialAnchors: RouteAnchorPoint[];
+    stageAnchors: RouteAnchorPoint[];
+    stageSections: StageSectionHeader[];
+    odoKm: number;
+  };
+  const [undoHistory, setUndoHistory] = useState<SurveySnapshot[]>([]);
+  const undoPrevRef = useRef<SurveySnapshot | null>(null);
+  const undoPendingRef = useRef<SurveySnapshot | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+  const undoRestoringRef = useRef(false);
+  const odoKmRef = useRef(odoKm);
+  odoKmRef.current = odoKm;
+
+  useEffect(() => {
+    const snap: SurveySnapshot = {
+      tulipas,
+      stageTulipas,
+      officialTrack,
+      stageTrack,
+      officialAnchors,
+      stageAnchors,
+      stageSections,
+      odoKm: odoKmRef.current,
+    };
+    if (!undoPrevRef.current) {
+      undoPrevRef.current = snap;
+      return;
+    }
+    if (undoRestoringRef.current) {
+      undoRestoringRef.current = false;
+      undoPrevRef.current = snap;
+      return;
+    }
+    // Coalesce mudanças em rajada (ex.: inserir + recálculo OSRM) numa ação só.
+    if (!undoPendingRef.current) undoPendingRef.current = undoPrevRef.current;
+    if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = window.setTimeout(() => {
+      if (undoPendingRef.current) {
+        const pending = undoPendingRef.current;
+        undoPendingRef.current = null;
+        setUndoHistory((prev) => [...prev.slice(-49), pending]);
+      }
+    }, 1200);
+    undoPrevRef.current = snap;
+  }, [tulipas, stageTulipas, officialTrack, stageTrack, officialAnchors, stageAnchors, stageSections]);
+
+  const handleGlobalUndo = () => {
+    let target: SurveySnapshot | null = null;
+    if (undoPendingRef.current) {
+      target = undoPendingRef.current;
+      undoPendingRef.current = null;
+      if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+    } else if (undoHistory.length > 0) {
+      target = undoHistory[undoHistory.length - 1];
+      setUndoHistory((prev) => prev.slice(0, -1));
+    }
+    if (!target) {
+      setSavedToast('Nada para desfazer.');
+      window.setTimeout(() => setSavedToast(''), 1600);
+      return;
+    }
+    ++routeSeqRef.current; // cancela OSRM em andamento
+    undoRestoringRef.current = true;
+    cancelPendingPlacementRef.current?.();
+    setTulipas(target.tulipas);
+    setStageTulipas(target.stageTulipas);
+    setOfficialTrack(target.officialTrack);
+    setStageTrack(target.stageTrack);
+    setOfficialAnchors(target.officialAnchors);
+    setStageAnchors(target.stageAnchors);
+    officialAnchorsRef.current = target.officialAnchors;
+    stageAnchorsRef.current = target.stageAnchors;
+    officialAnchorIndicesRef.current = computeAnchorIndicesForTrack(
+      target.officialTrack,
+      target.officialAnchors
+    );
+    stageAnchorIndicesRef.current = computeAnchorIndicesForTrack(
+      target.stageTrack,
+      target.stageAnchors
+    );
+    setStageSections(target.stageSections);
+    setOdoKm(target.odoKm);
+    setRoutePointMenu(null);
+    setTappedCoord(null);
+    setTappedRouteAnchor(null);
+    setSavedToast('Ação desfeita.');
+    window.setTimeout(() => setSavedToast(''), 1800);
+  };
+  const handleGlobalUndoRef = useRef(handleGlobalUndo);
+  handleGlobalUndoRef.current = handleGlobalUndo;
+  const canUndo = undoHistory.length > 0 || undoPendingRef.current !== null;
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (!(ev.ctrlKey || ev.metaKey) || ev.key.toLowerCase() !== 'z' || ev.shiftKey) return;
+      const el = ev.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+      ev.preventDefault();
+      handleGlobalUndoRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // Compositor Interativo de Tulipas CBA & Sincronia Mapa <-> Planilha
   const [showComposerModal, setShowComposerModal] = useState(false);
@@ -2703,6 +2816,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     pendingPlacementRef.current = null;
     setPendingPlacementLabel(null);
   };
+  cancelPendingPlacementRef.current = cancelPendingPlacement;
 
   const armPlacement = (
     label: string,
@@ -2730,12 +2844,19 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     const baseTrack = getBaseTrackForEdit();
     let anchor: RoutePassageMatch | null = null;
     if (baseTrack.length >= 2) {
-      const passages = findAllRoutePassagesNearPoint(baseTrack, lat, lon, 75);
+      // Snap SÓ se o clique foi bem em cima da rota (<30 m). Longe disso, o
+      // ponto clicado é assumido exatamente como clicado — nunca jogado
+      // para outro lugar da rota.
+      // Atenção: findAllRoutePassagesNearPoint devolve a passagem mais
+      // próxima mesmo longe — só aceitar se estiver de fato a <30 m.
+      const passages = findAllRoutePassagesNearPoint(baseTrack, lat, lon, 30).filter(
+        (pass) => pass.distM <= 30
+      );
       if (passages.length > 0) {
         anchor = passages[0];
       } else {
         const proj = projectPointOntoTrack(baseTrack, lat, lon);
-        if (proj && proj.distM <= 140) anchor = { ...proj, passNumber: 1 };
+        if (proj && proj.distM <= 30) anchor = { ...proj, passNumber: 1 };
       }
     }
     const coord = anchor ? { lat: anchor.projLat, lon: anchor.projLon } : { lat, lon };
@@ -2749,10 +2870,12 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     const baseTrack = getBaseTrackForEdit();
     let passages: RoutePassageMatch[] = [];
     if (baseTrack.length >= 2) {
-      passages = findAllRoutePassagesNearPoint(baseTrack, lat, lon, 75);
+      passages = findAllRoutePassagesNearPoint(baseTrack, lat, lon, 30).filter(
+        (pass) => pass.distM <= 30
+      );
       if (passages.length === 0) {
         const proj = projectPointOntoTrack(baseTrack, lat, lon);
-        if (proj && proj.distM <= 140) {
+        if (proj && proj.distM <= 30) {
           passages = [{ ...proj, passNumber: 1 }];
         }
       }
@@ -2940,7 +3063,79 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
             ? projectPointOntoTrack(baseTrack, effCoord.lat, effCoord.lon)
             : null);
 
+    // TOQUE EXATO: clique longe da rota (>30 m, sem âncora de snap) assume o
+    // ponto clicado como vértice da rota — estende no fim ou insere no
+    // segmento mais próximo — e o controle nasce ali, com o km desse ponto.
+    // Antes caía no km do odômetro (0) e todos os controles empilhavam.
+    if (overrideMeta?.coordOverride && !gpsRunning) {
+      // Toque manda: cancela recálculo OSRM pendente para ele não
+      // sobrescrever depois o controle colocado onde o usuário tocou.
+      ++routeSeqRef.current;
+    }
+    const exactTap =
+      Boolean(overrideMeta?.coordOverride) &&
+      overrideMeta?.anchorOverride === null &&
+      typeof overrideMeta?.totalKmOverride !== 'number' &&
+      !gpsRunning;
+    let exactPlan: { track: StageTrackPoint[]; idx: number; km: number } | null = null;
+    if (exactTap) {
+      const clickPt: StageTrackPoint = {
+        lat: effCoord.lat,
+        lon: effCoord.lon,
+        km: 0,
+        speedKmh: tAvg,
+        stageSectionId: activeStageSection?.id,
+        stageBlockKind: activeStageSection?.blockKind || 'DESL',
+      };
+      let raw: StageTrackPoint[];
+      let idx: number;
+      if (baseTrack.length < 2) {
+        raw = [...baseTrack, clickPt];
+        idx = raw.length - 1;
+      } else {
+        const projFar = projectPointOntoTrack(baseTrack, effCoord.lat, effCoord.lon);
+        const totalTrackKm = baseTrack[baseTrack.length - 1]?.km ?? 0;
+        if (!projFar || projFar.km >= totalTrackKm - 0.015) {
+          raw = [...baseTrack, clickPt];
+          idx = raw.length - 1;
+        } else {
+          idx = projFar.segIdx + 1;
+          const inherit = baseTrack[projFar.segIdx];
+          raw = [
+            ...baseTrack.slice(0, idx),
+            {
+              ...clickPt,
+              stageSectionId: inherit?.stageSectionId || clickPt.stageSectionId,
+              stageBlockKind: inherit?.stageBlockKind || clickPt.stageBlockKind,
+            },
+            ...baseTrack.slice(idx),
+          ];
+        }
+      }
+      const recalc = recalculateStageTrackDistances(raw, odometerFactor) as StageTrackPoint[];
+      exactPlan = { track: recalc, idx, km: recalc[idx]?.km ?? 0 };
+      // Inserção no meio: referências seguintes deslocam pelo desvio do clique.
+      if (idx < baseTrack.length && recalc[idx + 1] && baseTrack[idx]) {
+        const deltaKm = Number((recalc[idx + 1].km - baseTrack[idx].km).toFixed(3));
+        if (deltaKm !== 0) {
+          const shift = (rows: RoadbookTulipa[]) =>
+            rows.map((r) =>
+              typeof r.routePointIndex === 'number' && r.routePointIndex >= idx
+                ? {
+                    ...r,
+                    totalKm: Number((r.totalKm + deltaKm).toFixed(3)),
+                    routePointIndex: r.routePointIndex + 1,
+                  }
+                : r
+            );
+          if (isVelocidadeMode) setStageTulipas((prev) => shift(prev));
+          else setTulipas((prev) => shift(prev));
+        }
+      }
+    }
+
     const hasPreTracedRouteAnchor =
+      !exactPlan &&
       typeof overrideMeta?.totalKmOverride !== 'number' &&
       Boolean(proj) &&
       activeTrack.length >= 2 &&
@@ -2948,7 +3143,8 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
     const mapMidRoute =
       hasPreTracedRouteAnchor ||
-      (typeof overrideMeta?.totalKmOverride !== 'number' &&
+      (!exactPlan &&
+        typeof overrideMeta?.totalKmOverride !== 'number' &&
         Boolean(proj) &&
         currentList.length >= 2 &&
         (proj?.totalTrackKm ?? 0) > 0.03 &&
@@ -2956,6 +3152,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         (proj?.km ?? 0) < (proj?.totalTrackKm ?? 0) - 0.015);
 
     const manualMidRoute =
+      !exactPlan &&
       typeof overrideMeta?.totalKmOverride === 'number' &&
       currentList.length >= 2 &&
       overrideMeta.totalKmOverride < lastExistingKm - 0.015;
@@ -2967,7 +3164,13 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     let insertLon = effCoord.lon;
     let insertSegIdx = Math.max(0, baseTrack.length - 2);
 
-    if (mapMidRoute && proj) {
+    if (exactPlan) {
+      targetKm = exactPlan.km;
+      insertSegIdx = exactPlan.idx;
+      insertLat = effCoord.lat;
+      insertLon = effCoord.lon;
+      setOdoKm(targetKm);
+    } else if (mapMidRoute && proj) {
       targetKm = proj.km;
       insertSegIdx = proj.segIdx;
       insertLat = proj.distM <= 55 ? proj.projLat : effCoord.lat;
@@ -3169,7 +3372,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     let nextList: RoadbookTulipa[];
 
     if (isVelocidadeMode) {
-      const stageRes = recalculateStageRoadbook(mergedRaw, stageSections, baseTrack);
+      const stageRes = recalculateStageRoadbook(
+        mergedRaw,
+        stageSections,
+        exactPlan ? exactPlan.track : baseTrack
+      );
       nextList = stageRes.tulipas;
       setStageTulipas(nextList);
       setStageSections(stageRes.sections);
@@ -3219,6 +3426,25 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           ? `PC inserido na rota (${targetKm.toFixed(3)} km)!`
           : `Tulipa inserida na rota (${targetKm.toFixed(3)} km)!`
       );
+      window.setTimeout(() => setSavedToast(''), 2000);
+      return;
+    }
+
+    if (exactPlan) {
+      if (isVelocidadeMode) {
+        setStageTrack(exactPlan.track);
+      } else {
+        setOfficialTrack(
+          exactPlan.track.map((pt) => ({
+            lat: pt.lat,
+            lon: pt.lon,
+            km: pt.km,
+            speedKmh: pt.speedKmh,
+          }))
+        );
+      }
+      setTNote('');
+      setSavedToast(`Inserido onde você tocou (${targetKm.toFixed(3)} km)!`);
       window.setTimeout(() => setSavedToast(''), 2000);
       return;
     }
@@ -4143,6 +4369,16 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   <div className="flex flex-wrap items-center gap-1">
                     <button
                       type="button"
+                      onClick={handleGlobalUndo}
+                      disabled={!canUndo}
+                      className="min-h-[36px] px-2.5 rounded-xl bg-rose-600/90 hover:bg-rose-500 border border-rose-400/60 text-[11px] font-black uppercase text-white flex items-center gap-1 disabled:opacity-40"
+                      title="Desfazer a última ação (controle, tulipa, ponto de rota, edição) — Ctrl+Z"
+                      aria-label="Desfazer a última ação"
+                    >
+                      <Undo2 className="w-3.5 h-3.5" /> Desfazer
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setGpsRunning((r) => !r)}
                       className={`min-h-[36px] px-2.5 rounded-xl text-[11px] font-black uppercase flex items-center gap-1 ${
                         gpsRunning ? 'bg-amber-400 text-zinc-950' : 'bg-emerald-600 text-white'
@@ -4284,10 +4520,10 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                         </button>
                         <button
                           type="button"
-                          disabled={activeTrack.length === 0 && activeTraceUndoHistory.length === 0}
-                          onClick={handleUndoTracePoint}
+                          disabled={!canUndo}
+                          onClick={handleGlobalUndo}
                           className="min-h-[30px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[10px] font-black text-[var(--text-primary)] flex items-center gap-1 disabled:opacity-40"
-                          title="Desfazer último ponto da rota"
+                          title="Desfazer a última ação (ponto de rota, controle, tulipa) — Ctrl+Z"
                         >
                           <Undo2 className="w-3 h-3 text-rose-400" /> Desfazer
                         </button>
