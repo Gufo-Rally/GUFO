@@ -104,6 +104,8 @@ interface RegularityAdminPanelProps {
   onRemoveOrganizer: (email: string) => Promise<void>;
   onRenameCategory?: (eventId: string, oldCat: string, newCat: string) => void;
   onBack: () => void;
+  /** Modalidade pré-escolhida (seletor das Configurações): abre direto na lista dela. */
+  requestedAdminType?: { type: RoadbookCreatorMode; nonce: number } | null;
 }
 
 type AdminSection = 'events' | 'teams' | 'start_order' | 'results' | 'documents' | 'creators';
@@ -188,6 +190,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   onRemoveOrganizer,
   onRenameCategory,
   onBack,
+  requestedAdminType = null,
 }) => {
   const normalizedCreatorEmail = useMemo(() => normalizeEmail(creatorEmail), [creatorEmail]);
 
@@ -205,6 +208,16 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   // Fluxo: modalidades -> lista de eventos da modalidade -> Fluxo da Prova.
   // eventOpened=false mostra a lista (criar novo / abrir existente).
   const [eventOpened, setEventOpened] = useState(false);
+
+  // Seletor das Configurações escolheu a modalidade: abre direto na lista
+  // dela (criar novo / abrir existente), sem pedir o tipo de novo.
+  useEffect(() => {
+    if (!requestedAdminType) return;
+    setAdminType(requestedAdminType.type);
+    setEventOpened(false);
+    setActiveSection('events');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedAdminType?.nonce]);
   const eventTypeCounts = useMemo(() => countEventsByType(visibleEvents), [visibleEvents]);
   const filteredEvents = useMemo(
     () => (adminType ? filterEventsByType(visibleEvents, adminType) : []),
@@ -1192,35 +1205,67 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                 Escolha o tipo para ver os eventos e o fluxo dele.
               </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Cards no padrão FuelTech FT770, igual aos menus das Configurações:
+                card escuro técnico, ícone à esquerda, texto à direita, LED na base. */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => { setAdminType('regularidade'); setActiveSection('events'); setEventOpened(false); }}
-                className="min-h-[170px] p-5 rounded-3xl border border-amber-400/50 bg-amber-400/10 hover:bg-amber-400/20 text-left transition space-y-2"
+                className="group relative flex min-h-[128px] items-center justify-end overflow-hidden rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3.5 py-3 text-right transition-all hover:border-amber-400 active:scale-[0.98]"
               >
-                <Flag className="w-8 h-8 text-amber-300" />
-                <span className="block text-xl font-black uppercase text-amber-300">Regularidade</span>
-                <span className="block text-xs font-bold text-[var(--text-secondary)] leading-relaxed">
-                  TSD Brasil · médias A/B/C, PCs, planilha e apuração por pontos.
+                <Flag
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 h-16 w-16 -translate-y-1/2 text-amber-400 opacity-25 transition-opacity group-hover:opacity-50"
+                  strokeWidth={1.25}
+                />
+                <span className="relative z-10 flex min-w-0 w-full flex-col items-end justify-center pl-[76px] text-right">
+                  <span className="mb-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-black leading-none uppercase text-amber-400">
+                    REG · TSD
+                  </span>
+                  <span className="font-['Barlow_Condensed'] text-2xl font-black uppercase leading-tight tracking-wide text-[var(--ps-text)]">
+                    Regularidade
+                  </span>
+                  <span className="mt-0.5 text-[12px] font-medium leading-snug text-[var(--ps-muted)]">
+                    TSD Brasil · médias A/B/C, PCs, planilha e apuração por pontos.
+                  </span>
+                  <span className="mt-1 font-mono text-[11px] font-black tabular-nums text-[var(--ps-text)]">
+                    {eventTypeCounts.regularidade} {eventTypeCounts.regularidade === 1 ? 'evento' : 'eventos'}
+                  </span>
                 </span>
-                <span className="block text-[11px] font-mono font-black text-[var(--text-primary)]">
-                  {eventTypeCounts.regularidade} {eventTypeCounts.regularidade === 1 ? 'evento' : 'eventos'}
-                </span>
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-amber-400 shadow-[0_0_8px_#FBBF24] transition-all group-hover:h-[4px] group-hover:shadow-[0_0_14px_#FBBF24]"
+                />
               </button>
               <button
                 type="button"
                 onClick={() => { setAdminType('velocidade'); setActiveSection('events'); setEventOpened(false); }}
-                className="min-h-[170px] p-5 rounded-3xl border border-red-500/50 bg-red-600/10 hover:bg-red-600/20 text-left transition space-y-2"
+                className="group relative flex min-h-[128px] items-center justify-end overflow-hidden rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3.5 py-3 text-right transition-all hover:border-[#E10600] active:scale-[0.98]"
               >
-                <Gauge className="w-8 h-8 text-rose-300" />
-                <span className="block text-xl font-black uppercase text-rose-300">Velocidade</span>
-                <span className="block text-xs font-bold text-[var(--text-secondary)] leading-relaxed">
-                  Stage &amp; Road CBA/FIA · SS/PE, CH, STOP, itinerário, categorias Rally 2 a SSV e
-                  tempos por SS.
+                <Gauge
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 h-16 w-16 -translate-y-1/2 text-[#E10600] opacity-30 transition-opacity group-hover:opacity-55"
+                  strokeWidth={1.25}
+                />
+                <span className="relative z-10 flex min-w-0 w-full flex-col items-end justify-center pl-[76px] text-right">
+                  <span className="mb-0.5 rounded bg-[#E10600]/20 px-1.5 py-0.5 font-mono text-[10px] font-black leading-none uppercase text-[#FF4D47]">
+                    VEL · SS/PE
+                  </span>
+                  <span className="font-['Barlow_Condensed'] text-2xl font-black uppercase leading-tight tracking-wide text-[var(--ps-text)]">
+                    Velocidade
+                  </span>
+                  <span className="mt-0.5 text-[12px] font-medium leading-snug text-[var(--ps-muted)]">
+                    Stage &amp; Road CBA/FIA · SS/PE, CH, STOP, itinerário, categorias Rally 2 a SSV e
+                    tempos por SS.
+                  </span>
+                  <span className="mt-1 font-mono text-[11px] font-black tabular-nums text-[var(--ps-text)]">
+                    {eventTypeCounts.velocidade} {eventTypeCounts.velocidade === 1 ? 'evento' : 'eventos'}
+                  </span>
                 </span>
-                <span className="block text-[11px] font-mono font-black text-[var(--text-primary)]">
-                  {eventTypeCounts.velocidade} {eventTypeCounts.velocidade === 1 ? 'evento' : 'eventos'}
-                </span>
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-[#E10600] shadow-[0_0_8px_#E10600] transition-all group-hover:h-[4px] group-hover:shadow-[0_0_14px_#E10600]"
+                />
               </button>
             </div>
           </div>
