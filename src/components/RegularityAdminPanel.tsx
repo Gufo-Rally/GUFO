@@ -202,6 +202,9 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   // Admin limpo: abre SEMPRE só com Regularidade/Velocidade; opções após
   // escolher. initialEventId só pré-seleciona o evento dentro do tipo.
   const [adminType, setAdminType] = useState<RoadbookCreatorMode | null>(null);
+  // Fluxo: modalidades -> lista de eventos da modalidade -> Fluxo da Prova.
+  // eventOpened=false mostra a lista (criar novo / abrir existente).
+  const [eventOpened, setEventOpened] = useState(false);
   const eventTypeCounts = useMemo(() => countEventsByType(visibleEvents), [visibleEvents]);
   const filteredEvents = useMemo(
     () => (adminType ? filterEventsByType(visibleEvents, adminType) : []),
@@ -515,6 +518,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
         setAdminType(evtType || 'regularidade');
         setActiveSection('events');
         setSelectedEventId(newId);
+        setEventOpened(true);
         showToast(
           imp
             ? 'Novo evento criado com traçado importado.'
@@ -1123,12 +1127,24 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={() => (adminType ? setAdminType(null) : onBack())}
-              title={adminType ? 'Voltar para Regularidade / Velocidade' : 'Voltar'}
+              onClick={() =>
+                eventOpened
+                  ? setEventOpened(false)
+                  : adminType
+                    ? setAdminType(null)
+                    : onBack()
+              }
+              title={
+                eventOpened
+                  ? 'Voltar para a lista de eventos'
+                  : adminType
+                    ? 'Voltar para Regularidade / Velocidade'
+                    : 'Voltar'
+              }
               className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-xs font-extrabold text-[var(--text-primary)] flex items-center gap-1 whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>{adminType ? 'Tipos' : 'Voltar'}</span>
+              <span>{eventOpened ? 'Eventos' : adminType ? 'Tipos' : 'Voltar'}</span>
             </button>
             <img
               src={`${import.meta.env.BASE_URL}assets/aistudio/image_64fc9a1d_47558f03.jpg`}
@@ -1179,7 +1195,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => { setAdminType('regularidade'); setActiveSection('events'); }}
+                onClick={() => { setAdminType('regularidade'); setActiveSection('events'); setEventOpened(false); }}
                 className="min-h-[170px] p-5 rounded-3xl border border-amber-400/50 bg-amber-400/10 hover:bg-amber-400/20 text-left transition space-y-2"
               >
                 <Flag className="w-8 h-8 text-amber-300" />
@@ -1193,7 +1209,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => { setAdminType('velocidade'); setActiveSection('events'); }}
+                onClick={() => { setAdminType('velocidade'); setActiveSection('events'); setEventOpened(false); }}
                 className="min-h-[170px] p-5 rounded-3xl border border-red-500/50 bg-red-600/10 hover:bg-red-600/20 text-left transition space-y-2"
               >
                 <Gauge className="w-8 h-8 text-rose-300" />
@@ -1209,6 +1225,166 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
             </div>
           </div>
         </div>
+      ) : !eventOpened ? (
+        /* Lista de eventos da modalidade: criar novo ou abrir um existente */
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="mx-auto w-full max-w-4xl space-y-4">
+            <div className="text-center space-y-1">
+              <h2 className="text-lg sm:text-xl font-black uppercase text-[var(--text-primary)]">
+                Eventos de {getEventTypeLabel(adminType)}
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Crie um novo evento ou abra um que já existe para entrar no Fluxo da Prova.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                openNewEventModal();
+                setEvtType(adminType);
+                setEvtStep(2);
+              }}
+              className="w-full min-h-[64px] rounded-3xl border-2 border-dashed border-[#E10600]/60 bg-[#E10600]/10 hover:bg-[#E10600]/20 text-sm font-black uppercase text-white flex items-center justify-center gap-2 transition"
+            >
+              <Plus className="w-5 h-5" />
+              Criar novo evento de {getEventTypeLabel(adminType)}
+            </button>
+
+            {filteredEvents.length === 0 ? (
+              <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] p-6 text-center space-y-2">
+                <Flag className="w-8 h-8 mx-auto text-amber-400" />
+                <p className="text-sm font-black text-[var(--text-primary)]">
+                  Nenhum evento de {getEventTypeLabel(adminType)} ainda
+                </p>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Toque em “Criar novo evento” acima para montar o primeiro.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {filteredEvents.map((ev) => {
+                  const evVelocity = isVelocityEvent(ev);
+                  return (
+                    <div
+                      key={ev.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        setSelectedEventId(ev.id);
+                        setActiveSection('events');
+                        setEventOpened(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedEventId(ev.id);
+                          setActiveSection('events');
+                          setEventOpened(true);
+                        }
+                      }}
+                      className={`p-4 rounded-3xl border text-left cursor-pointer transition space-y-2 ${
+                        evVelocity
+                          ? 'border-red-500/40 bg-red-600/5 hover:bg-red-600/15'
+                          : 'border-amber-400/40 bg-amber-400/5 hover:bg-amber-400/15'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${
+                            evVelocity ? 'bg-red-600/20 text-rose-300' : 'bg-amber-400/20 text-amber-300'
+                          }`}
+                        >
+                          {getEventTypeShortBadge(getEventType(ev))} · {getEventTypeLabel(getEventType(ev))}
+                        </span>
+                        <span className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditEventModal(ev);
+                            }}
+                            className="min-h-[36px] min-w-[36px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center"
+                            title="Editar nome, data e cidade do evento"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          {visibleEvents.length > (isSuperAdmin ? 1 : 0) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onDeleteEvent(ev.id);
+                              }}
+                              className="min-h-[36px] min-w-[36px] rounded-xl bg-rose-500/12 border border-rose-500/35 text-rose-400 hover:bg-rose-500/20 flex items-center justify-center"
+                              title="Excluir evento"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                      <div className="text-base font-black text-[var(--text-primary)] leading-snug">
+                        {ev.name}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-[var(--text-secondary)]">
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="w-3 h-3 text-amber-400" />
+                          {ev.date}
+                        </span>
+                        {ev.location && (
+                          <span className="inline-flex items-center gap-1 font-sans">
+                            <MapPin className="w-3 h-3 text-rose-400" />
+                            {ev.location}
+                          </span>
+                        )}
+                        <span>
+                          <strong className="text-[var(--text-primary)]">
+                            {getEventRoadbookTulipas(ev).length}
+                          </strong>{' '}
+                          tulipas
+                        </span>
+                        {evVelocity ? (
+                          <span>
+                            <strong className="text-[var(--text-primary)]">
+                              {ev.stageSections?.length || 0}
+                            </strong>{' '}
+                            blocos
+                          </span>
+                        ) : (
+                          <span>
+                            <strong className="text-[var(--text-primary)]">{ev.pcs.length}</strong> PCs
+                          </span>
+                        )}
+                        <span>
+                          <strong className="text-[var(--text-primary)]">{ev.teams.length}</strong>{' '}
+                          duplas
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-black uppercase text-[var(--text-secondary)]">
+                        Abrir Fluxo da Prova →
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSection('creators');
+                  setEventOpened(true);
+                }}
+                className="w-full min-h-[48px] rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-color)] text-xs font-black uppercase text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center gap-2"
+              >
+                <UserPlus className="w-4 h-4" />
+                Criadores de Pista / Contas (Super Admin)
+              </button>
+            )}
+          </div>
+        </div>
       ) : (
       <>
       {/* Seletor Único de Evento Ativo no Topo */}
@@ -1218,7 +1394,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
             <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
               <button
                 type="button"
-                onClick={() => setAdminType(null)}
+                onClick={() => { setAdminType(null); setEventOpened(false); }}
                 title="Trocar entre Regularidade e Velocidade"
                 className={`min-h-[40px] px-3 rounded-xl border text-[10px] font-black uppercase whitespace-nowrap ${
                   selectedIsVelocity
@@ -1251,7 +1427,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
               {visibleEvents.length > (isSuperAdmin ? 1 : 0) && (
                 <button
                   type="button"
-                  onClick={() => void onDeleteEvent(selectedEvent.id)}
+                  onClick={() => { setEventOpened(false); void onDeleteEvent(selectedEvent.id); }}
                   className="min-h-[40px] min-w-[40px] rounded-xl bg-rose-500/12 border border-rose-500/35 text-rose-400 hover:bg-rose-500/20 flex items-center justify-center shrink-0"
                   title="Excluir evento"
                 >
