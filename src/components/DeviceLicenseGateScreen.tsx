@@ -17,6 +17,7 @@ interface DeviceLicenseGateScreenProps {
   onRetry: () => void;
   onAdminUnlocked?: () => void;
   onReturnToRegularity?: () => void;
+  onSwitchAccount?: () => void;
 }
 
 export const DeviceLicenseGateScreen: React.FC<DeviceLicenseGateScreenProps> = ({
@@ -25,6 +26,7 @@ export const DeviceLicenseGateScreen: React.FC<DeviceLicenseGateScreenProps> = (
   onRetry,
   onAdminUnlocked,
   onReturnToRegularity,
+  onSwitchAccount,
 }) => {
   const [copied, setCopied] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
@@ -78,7 +80,13 @@ export const DeviceLicenseGateScreen: React.FC<DeviceLicenseGateScreenProps> = (
   };
 
   const reasonDescription =
-    license.reason === 'email_mismatch'
+    license.reason === 'email_other_device'
+      ? `Este e-mail já está logado em outro aparelho${
+          license.boundDeviceId ? ` (ID ${license.boundDeviceId})` : ''
+        }. Um e-mail acessa um aparelho por vez: saia/troque de conta no outro aparelho ou peça para o admin liberar o vínculo no painel de contas.`
+      : license.reason === 'account_inactive'
+        ? 'Esta conta foi desativada pelo administrador. Fale com a organização para reativar o acesso deste e-mail.'
+        : license.reason === 'email_mismatch'
       ? `Este aparelho está vinculado a ${maskEmail(license.boundEmail)}, mas o login atual é ${
           license.loggedEmail || 'outro e-mail'
         }. A licença vale para o par ID + e-mail: entre com o e-mail vinculado ou envie o ID abaixo para o admin trocar o vínculo.`
@@ -108,9 +116,13 @@ export const DeviceLicenseGateScreen: React.FC<DeviceLicenseGateScreenProps> = (
 
           <div className="space-y-1.5">
             <h1 className="font-['Barlow_Condensed'] text-2xl font-black tracking-wide text-[var(--ps-text)] uppercase leading-tight">
-              {license.reason === 'email_mismatch'
-                ? 'E-mail Diferente do Vinculado'
-                : 'Licença Expirada ou Aguardando Liberação'}
+              {license.reason === 'email_other_device'
+                ? 'Já Está Logado em Outro Aparelho'
+                : license.reason === 'account_inactive'
+                  ? 'Conta Desativada'
+                  : license.reason === 'email_mismatch'
+                    ? 'E-mail Diferente do Vinculado'
+                    : 'Licença Expirada ou Aguardando Liberação'}
             </h1>
             <p className="text-xs leading-relaxed text-[var(--ps-muted)]">
               {reasonDescription}
@@ -187,6 +199,16 @@ export const DeviceLicenseGateScreen: React.FC<DeviceLicenseGateScreenProps> = (
           <RefreshCw className={`h-4 w-4 ${checking ? 'animate-spin' : ''}`} />
           <span>{checking ? 'Verificando...' : 'Verificar Liberação'}</span>
         </button>
+
+        {onSwitchAccount && (
+          <button
+            type="button"
+            onClick={onSwitchAccount}
+            className="pitstop-btn-metal flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-bold uppercase tracking-wider"
+          >
+            Trocar de Conta
+          </button>
+        )}
 
         {onReturnToRegularity && (
           <button

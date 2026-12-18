@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { AdminSecretLoginModal } from './AdminSecretLoginModal';
+import { EmailAccountsAdminPanel } from './EmailAccountsAdminPanel';
 import { PWAInstallBanner } from './PWAInstallBanner';
 import {
   clearAllTracksAndSessionsStorage,
@@ -179,7 +180,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
   const [showUpdateTracksModal, setShowUpdateTracksModal] = useState(false);
 
   // Supabase dispositivos & pistas_nuvem admin state
-  const [adminTab, setAdminTab] = useState<'devices' | 'tracks'>('devices');
+  const [adminTab, setAdminTab] = useState<'accounts' | 'devices' | 'tracks'>('accounts');
   const [devices, setDevices] = useState<DispositivoRecord[]>([]);
   const [devicesLoading, setDevicesLoading] = useState(false);
   const [devicesError, setDevicesError] = useState<string | null>(null);
@@ -1062,7 +1063,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-[var(--ps-muted)]" />
               <h3 className="font-['Barlow_Condensed'] text-lg font-extrabold tracking-wide text-[var(--ps-text)] uppercase">
-                Painel Admin · {adminTab === 'devices' ? 'Dispositivos' : 'Pistas na Nuvem'}
+                Painel Admin · {adminTab === 'accounts' ? 'Contas por E-mail' : adminTab === 'devices' ? 'Dispositivos' : 'Pistas na Nuvem'}
               </h3>
             </div>
 
@@ -1098,7 +1099,21 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
           </div>
 
           {/* Abas Compactas: Dispositivos | Pistas */}
-          <div className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-1 font-mono text-xs tabular-nums">
+          <div className="grid grid-cols-3 gap-1 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-1 font-mono text-xs tabular-nums">
+            <button
+              type="button"
+              onClick={() => {
+                setPanelFeedback(null);
+                setAdminTab('accounts');
+              }}
+              className={`min-h-[36px] rounded-md px-3 font-extrabold transition-colors ${
+                adminTab === 'accounts'
+                  ? 'bg-[var(--ps-accent)] text-[var(--ps-accent-text)]'
+                  : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
+              }`}
+            >
+              Contas
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1142,7 +1157,9 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
             </div>
           )}
 
-          {adminTab === 'tracks' ? (
+          {adminTab === 'accounts' ? (
+            <EmailAccountsAdminPanel />
+          ) : adminTab === 'tracks' ? (
             <div className="space-y-3">
               {/* Contadores de Pistas */}
               <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums">

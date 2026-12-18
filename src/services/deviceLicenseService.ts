@@ -74,7 +74,9 @@ export type DeviceBlockReason =
   | 'disabled'
   | 'expired'
   | 'offline_expired'
-  | 'email_mismatch';
+  | 'email_mismatch'
+  | 'email_other_device'
+  | 'account_inactive';
 
 export interface DeviceLicenseStatus {
   status: 'allowed' | 'blocked';
@@ -87,6 +89,8 @@ export interface DeviceLicenseStatus {
   boundEmail?: string | null;
   /** E-mail do competidor logado neste aparelho, se houver. */
   loggedEmail?: string | null;
+  /** Aparelho vinculado à conta de e-mail (um por vez), quando houver. */
+  boundDeviceId?: string | null;
   expiresAt: string | null;
   lastVerifiedAtMs: number | null;
   syncError?: string;

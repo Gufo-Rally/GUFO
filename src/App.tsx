@@ -36,6 +36,11 @@ import {
   useAdminLicenseSession,
   verifyDeviceLicense,
 } from './services/deviceLicenseService';
+import {
+  releaseOwnDeviceBinding,
+  useEmailAccess,
+  verifyEmailAccess,
+} from './services/emailAccessService';
 import type { ActiveTab, CompetitorResultFile, RallyMode } from './types/rally';
 import {
   ENABLE_SUBSCRIPTION_GATE,
@@ -259,8 +264,6 @@ export default function App() {
   );
   const [settingsMenu, setSettingsMenu] = useState<SettingsSubMenu>('hub');
   const [backofficeResults, setBackofficeResults] = useState<CompetitorResultFile[]>([]);
-  const allowRegularityModule = isFlavorModuleAllowed(effectiveFlavor, 'regularity');
-  const allowVelocityModule = isFlavorModuleAllowed(effectiveFlavor, 'velocity');
 
   const [deviceLicense, setDeviceLicense] = useState<DeviceLicenseStatus>(() =>
     getCachedLicenseStatusSync()
@@ -282,6 +285,15 @@ export default function App() {
   const [authorizedOrganizers, setAuthorizedOrganizers] = useState<string[]>(() =>
     loadAuthorizedOrganizers()
   );
+  // Acesso por e-mail (perfis criar pistas/Regularidade/Velocidade + um
+  // aparelho por vez). Sem conta criada pelo admin, vale o legado.
+  const emailAccess = useEmailAccess(savedCompetitorEmail || user?.email || null);
+  const allowRegularityModule =
+    isFlavorModuleAllowed(effectiveFlavor, 'regularity') &&
+    emailAccess.profiles.regularidade;
+  const allowVelocityModule =
+    isFlavorModuleAllowed(effectiveFlavor, 'velocity') &&
+    emailAccess.profiles.velocidade;
   const [bypassLoginForRegistration, setBypassLoginForRegistration] = useState(false);
   const [velocityPortalActive, setVelocityPortalActive] = useState(false);
   const [showCompetitorModeChoice, setShowCompetitorModeChoice] = useState(false);
@@ -310,8 +322,15 @@ export default function App() {
   const deviceAuthorizedForAdmin = deviceLicense.status === 'allowed';
   const organizerEmailAllowed =
     isSuperAdmin ||
+    emailAccess.profiles.criarPistas ||
     isAuthorizedOrganizerEmail(effectiveOrganizerEmail, authorizedOrganizers);
-  const canAccessOrganizer = organizerEmailAllowed && deviceAuthorizedForAdmin;
+  // Conta registrada pelo admin: vale o vínculo de aparelho da conta
+  // (emailAccess). Sem conta: legado (e-mail liberado + aparelho licenciado).
+  const canAccessOrganizer =
+    organizerEmailAllowed &&
+    emailAccess.status !== 'other_device' &&
+    emailAccess.status !== 'inactive' &&
+    (emailAccess.registered || deviceAuthorizedForAdmin);
   // Papel lembrado; sem acesso de organizador, nunca entra como Organizador.
   const effectiveRole: AppRole =
     canAccessOrganizer && appRole === 'organizador' ? 'organizador' : 'competidor';
@@ -416,6 +435,20 @@ export default function App() {
     setActiveTab('navegacao');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canAccessOrganizer, appRole, roleBootstrapped]);
+
+  // Perfil removido pelo admin: sai do menu que o e-mail não tem mais.
+  useEffect(() => {
+    if (effectiveRole === 'organizador') return;
+    if (effectiveRallyMode === 'velocidade' && !emailAccess.profiles.velocidade && emailAccess.profiles.regularidade) {
+      updateRallyMode('regularidade');
+      setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
+      setActiveTab('navegacao');
+    } else if (effectiveRallyMode === 'regularidade' && !emailAccess.profiles.regularidade && emailAccess.profiles.velocidade) {
+      updateRallyMode('velocidade');
+      setActiveTab('velocidade');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [emailAccess.profiles.regularidade, emailAccess.profiles.velocidade, effectiveRallyMode, effectiveRole]);
 
   useEffect(() => {
     if (effectiveRole === 'organizador') {
@@ -556,6 +589,7 @@ export default function App() {
   };
 
   const handleSwitchAccount = useCallback(() => {
+    void releaseOwnDeviceBinding(getSavedCompetitorEmail());
     saveCompetitorEmail('');
     setSavedCompetitorEmail('');
     setBypassLoginForRegistration(false);
@@ -588,6 +622,8 @@ export default function App() {
     <CompetitorModeChoice
       email={savedCompetitorEmail}
       currentMode={rallyMode}
+      allowRegularidade={emailAccess.profiles.regularidade}
+      allowVelocidade={emailAccess.profiles.velocidade}
       onChoose={(mode) => {
         setShowCompetitorModeChoice(false);
         updateRallyMode(mode);
@@ -607,6 +643,7 @@ export default function App() {
       onEnterRegularity={(email) => {
         const norm = normalizeEmail(email);
         saveCompetitorEmail(norm);
+        void verifyEmailAccess(norm);
         setSavedCompetitorEmail(norm);
         setBypassLoginForRegistration(false);
         setVelocityPortalActive(false);
@@ -614,6 +651,7 @@ export default function App() {
         // direto no Admin, sem tela de escolha de modo do competidor.
         const emailAllowed =
           isSuperAdminEmail(norm) ||
+          emailAccess.profiles.criarPistas ||
           isAuthorizedOrganizerEmail(norm, authorizedOrganizers) ||
           Boolean(adminSession);
         if (emailAllowed && deviceAuthorizedForAdmin && readSavedAppRole() === 'organizador') {
@@ -639,6 +677,31 @@ export default function App() {
         });
       }}
       onOpenSuperAdminLogin={() => setShowAdminSecretModal(true)}
+    />
+  ) : !publicResultSlug &&
+    !isApuracao &&
+    savedCompetitorEmail &&
+    (emailAccess.status === 'other_device' || emailAccess.status === 'inactive') &&
+    !isSuperAdmin ? (
+    <DeviceLicenseGateScreen
+      license={{
+        ...deviceLicense,
+        status: 'blocked',
+        reason:
+          emailAccess.status === 'inactive' ? 'account_inactive' : 'email_other_device',
+        boundDeviceId: emailAccess.boundDeviceId,
+        loggedEmail: savedCompetitorEmail,
+      }}
+      checking={checkingDeviceLicense}
+      onRetry={() => {
+        void verifyEmailAccess(savedCompetitorEmail);
+        void runDeviceLicenseCheck();
+      }}
+      onAdminUnlocked={() => {
+        void verifyEmailAccess(savedCompetitorEmail);
+        void runDeviceLicenseCheck();
+      }}
+      onSwitchAccount={handleSwitchAccount}
     />
   ) : !publicResultSlug &&
     !isApuracao &&
@@ -911,6 +974,18 @@ export default function App() {
                     rallyMode={effectiveRallyMode}
                     onSelectRallyMode={updateRallyMode}
                     onQuickSwitchRallyMode={(targetMode) => {
+                      if (
+                        targetMode === 'velocidade' &&
+                        !emailAccess.profiles.velocidade
+                      ) {
+                        return;
+                      }
+                      if (
+                        targetMode === 'regularidade' &&
+                        !emailAccess.profiles.regularidade
+                      ) {
+                        return;
+                      }
                       if (targetMode === 'velocidade') {
                         setVelocityPortalActive(true);
                         updateRallyMode('velocidade');
@@ -922,7 +997,12 @@ export default function App() {
                         setActiveTab('navegacao');
                       }
                     }}
-                    hideModalityMenu={effectiveFlavor !== 'admin'}
+                    hideModalityMenu={
+                      effectiveFlavor !== 'admin' ||
+                      (effectiveRallyMode === 'regularidade'
+                        ? !emailAccess.profiles.velocidade
+                        : !emailAccess.profiles.regularidade)
+                    }
                     appRole={effectiveRole}
                     canAccessOrganizer={canAccessOrganizer}
                     onSelectAppRole={selectAppRole}

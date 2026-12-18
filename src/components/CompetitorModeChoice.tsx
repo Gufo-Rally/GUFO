@@ -7,6 +7,9 @@ interface CompetitorModeChoiceProps {
   email: string;
   currentMode: RallyMode;
   onChoose: (mode: RallyMode) => void;
+  /** Perfis do e-mail: sem o perfil, o card do menu não aparece. */
+  allowRegularidade?: boolean;
+  allowVelocidade?: boolean;
 }
 
 /** Tela limpa pós-login do competidor: Regularidade ou Velocidade. */
@@ -14,6 +17,8 @@ export const CompetitorModeChoice: React.FC<CompetitorModeChoiceProps> = ({
   email,
   currentMode,
   onChoose,
+  allowRegularidade = true,
+  allowVelocidade = true,
 }) => {
   const mascotSrc = `${import.meta.env.BASE_URL}assets/gufo-mascot.png`;
   return (
@@ -31,6 +36,7 @@ export const CompetitorModeChoice: React.FC<CompetitorModeChoiceProps> = ({
         {email ? `Olá, ${email}. ` : ''}Qual rally você vai correr?
       </p>
       <div className="mt-5 grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+        {allowRegularidade && (
         <button
           type="button"
           onClick={() => onChoose('regularidade')}
@@ -49,6 +55,8 @@ export const CompetitorModeChoice: React.FC<CompetitorModeChoiceProps> = ({
             TSD Brasil · médias, PCs e planilha
           </span>
         </button>
+        )}
+        {allowVelocidade && (
         <button
           type="button"
           onClick={() => onChoose('velocidade')}
@@ -67,6 +75,7 @@ export const CompetitorModeChoice: React.FC<CompetitorModeChoiceProps> = ({
             Stage &amp; Road CBA/FIA · SS/PE, CH e STOP
           </span>
         </button>
+        )}
       </div>
       <p className="mt-4 text-center text-xs font-semibold text-[var(--ps-muted)]">
         Você pode trocar depois nas Configurações.
