@@ -2729,11 +2729,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           if (ev.originalEvent) {
             L.DomEvent.stopPropagation(ev.originalEvent);
           }
+          // Clique na tulipa no MAPA: só leva/destaca no Livro de Bordo.
+          // Edição só clicando nela dentro do livro.
           focusCardInRoadbookList();
           setRoutePointMenu(null);
           setTappedCoord(null);
-          setEditingTulipaIdx(idx);
-          setShowComposerModal(true);
         });
       } else if (pcInfo && !isVelocidadeMode) {
         const currentAngle = pcInfo.lineAngleDeg ?? t.pcLineAngleDeg ?? 0;
@@ -5846,7 +5846,14 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                             }
                             setAutoFollow(false);
                             mapRef.current?.setView([t.lat, t.lon], 17, { animate: true });
+                            // Edição abre clicando na tulipa dentro do Livro de Bordo
+                            // (na conferência/verificação, o clique só posiciona).
+                            if (!isVerifyingRoadbook) {
+                              setEditingTulipaIdx(idx);
+                              setShowComposerModal(true);
+                            }
                           }}
+                          title="Clique para editar esta tulipa"
                           className={`rounded-xl hover:bg-[var(--bg-elevated)] border p-2 flex items-center gap-2.5 cursor-pointer transition ${
                             isVerifyTargetRow
                               ? 'border-emerald-400 ring-2 ring-emerald-400/70 bg-emerald-500/10'
