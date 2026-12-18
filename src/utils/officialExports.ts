@@ -143,13 +143,14 @@ function loadImageFromSrc(src: string): Promise<HTMLImageElement> {
   });
 }
 
-// Mascote GUFO (mesmo da tela de entrada) + wordmark na fonte do login
+// Só a cabeça do GUFO (capacete vermelho PitStop Sports, fundo preto —
+// combina com a faixa preta do cabeçalho) + wordmark na fonte do login
 // (Chakra Petch itálica), renderizados em canvas e embutidos no PDF.
 // Caminho com BASE_URL: absoluto '/assets/...' quebrava no GitHub Pages
 // (subpasta /GUFO/) e caía no círculo vermelho de fallback.
-const GUFO_MASCOT_SRC = `${import.meta.env.BASE_URL}assets/gufo-login.png`;
+const GUFO_MASCOT_SRC = `${import.meta.env.BASE_URL}assets/gufo-cabeca.jpg`;
 let cachedGufoEmblemPng: string | null = null;
-let cachedGufoEmblemAspect = 720 / 1003;
+let cachedGufoEmblemAspect = 1;
 let cachedGufoWordmarkPng: string | null = null;
 let cachedGufoWordmarkAspect = 4.6;
 
@@ -179,7 +180,7 @@ async function ensureGufoEmblemPng(): Promise<string | null> {
   if (cachedGufoEmblemPng) return cachedGufoEmblemPng;
   try {
     const img = await loadImageFromSrc(GUFO_MASCOT_SRC);
-    const h = 320;
+    const h = 192;
     const w = Math.max(1, Math.round((img.naturalWidth / img.naturalHeight) * h));
     const canvas = document.createElement('canvas');
     canvas.width = w;
@@ -187,6 +188,25 @@ async function ensureGufoEmblemPng(): Promise<string | null> {
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.drawImage(img, 0, 0, w, h);
+    // Fundo preto da foto funde com a faixa do cabeçalho: esmaece as bordas
+    // (alfa radial) pra não aparecer o quadrado da imagem.
+    try {
+      const data = ctx.getImageData(0, 0, w, h);
+      const px = data.data;
+      const cx = w / 2;
+      const cy = h / 2;
+      const maxR = Math.min(w, h) / 2;
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          const r = Math.hypot(x - cx, y - cy) / maxR;
+          if (r > 0.78) {
+            const t = Math.min(1, (r - 0.78) / 0.22);
+            px[(y * w + x) * 4 + 3] = Math.round(px[(y * w + x) * 4 + 3] * (1 - t));
+          }
+        }
+      }
+      ctx.putImageData(data, 0, 0);
+    } catch { /* sem esmaecer, usa a foto como está */ }
     cachedGufoEmblemPng = canvas.toDataURL('image/png');
     cachedGufoEmblemAspect = w / h;
     return cachedGufoEmblemPng;
