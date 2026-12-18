@@ -44,6 +44,8 @@ import type {
   RouteAnchorPoint,
   StageBlockKind,
   StageControlKind,
+  StageItineraryItem,
+  StageItineraryItemKind,
   StageSectionHeader,
   TeamRegistration,
   TulipaComposition,
@@ -59,6 +61,7 @@ import {
   exportRoadbookDigitalZipPackage,
   exportRoadbookKml,
   exportRoadbookOfficialPdf,
+  exportStageItineraryPdf,
   exportRoadbookOpenRallyGpx,
   exportStartListOfficialPdf,
 } from '../utils/officialExports';
@@ -98,6 +101,20 @@ import {
   validateStageRoadbookIntegrity,
   type StageTrackPoint,
 } from '../utils/stageRoadbook';
+import {
+  buildBendReferences,
+  createGuidedSection,
+  deriveGuidedNextStep,
+  guidedFlowControls,
+  guidedSectionName,
+  type GuidedNextStep,
+} from '../utils/stageGuidedFlow';
+import {
+  computeSequenceRows,
+  ITINERARY_ITEM_LABELS,
+  seedSequenceFromBlocks,
+  sequenceToItineraryBlocks,
+} from '../utils/stageItinerarySequence';
 import { backgroundGpsService } from '../services/BackgroundGpsService';
 import { getEventType, getEventTypeFullLabel } from '../utils/eventType';
 import {
@@ -242,7 +259,7 @@ async function fetchOsrmRoadRoute(
   if (cached) return cached;
 
   const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), 2500);
+  const timer = window.setTimeout(() => ctrl.abort(), 8000);
   try {
     const url = `https://router.project-osrm.org/route/v1/driving/${p1.lon},${p1.lat};${p2.lon},${p2.lat}?overview=full&geometries=geojson`;
     const res = await fetch(url, { signal: ctrl.signal });
@@ -3526,6 +3543,457 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     });
   };
 
+  // ===== Fluxo guiado velocidade: Parque → Largada → Chegada → Largada… → Parque
+  // Blocos DESL/SS nascem da sequência de controles; rota por estradas (OSRM)
+  // entre pontos consecutivos; referências automáticas dentro da especial.
+  const guidedStep = isVelocidadeMode ? deriveGuidedNextStep(stageTulipas) : null;
+  const [guidedBusy, setGuidedBusy] = useState(false);
+  const [guidedSsName, setGuidedSsName] = useState('');
+  const guidedSsNameRef = useRef('');
+  const [itinerarySequence, setItinerarySequence] = useState<StageItineraryItem[]>(
+    () => event.stageItinerarySequence || []
+  );
+  const parkCoord = (() => {
+    const park = stageTulipas.find((t) => t.stageControlKind === 'service_park');
+    return park ? { lat: park.lat, lon: park.lon } : null;
+  })();
+  const sequenceRows = isVelocidadeMode
+    ? computeSequenceRows(itinerarySequence, stageSections, stageTulipas, parkCoord)
+    : null;
+  const addSequenceItem = (kind: StageItineraryItemKind, sectionId?: string, name?: string) =>
+    setItinerarySequence((prev) => [
+      ...prev,
+      { id: `seq_${Date.now()}_${prev.length}`, kind, sectionId, name: name || ITINERARY_ITEM_LABELS[kind] },
+    ]);
+  const moveSequenceItem = (idx: number, dir: -1 | 1) =>
+    setItinerarySequence((prev) => {
+      const next = [...prev];
+      const j = idx + dir;
+      if (j < 0 || j >= next.length) return prev;
+      [next[idx], next[j]] = [next[j], next[idx]];
+      return next;
+    });
+
+  const makeGuidedTulipa = (
+    partial: Partial<RoadbookTulipa> & { lat: number; lon: number; totalKm: number }
+  ): RoadbookTulipa =>
+    ({
+      tulipa: 1,
+      type: 'V',
+      section: 1,
+      interKm: 0,
+      displayKm: partial.totalKm,
+      distanceAlongRouteKm: partial.totalKm,
+      cap: null,
+      idealTimeStr: '0:00:00.00',
+      idealTimeMs: 0,
+      speedMode,
+      avgSpeedKmh: 0,
+      avgSpeedKmhA: 0,
+      avgSpeedKmhB: 0,
+      avgSpeedKmhC: 0,
+      resetsOdometer: false,
+      isPc: false,
+      isHiddenSecretPc: false,
+      dangerLevel: 0,
+      tulipaIcon: 'straight',
+      notes: '',
+      ...partial,
+    }) as RoadbookTulipa;
+
+  const placeGuidedPoint = async (
+    step: GuidedNextStep,
+    coord: { lat: number; lon: number }
+  ) => {
+    if (guidedBusy) return;
+    setGuidedBusy(true);
+    try {
+      const controls = guidedFlowControls(stageTulipas);
+      const prev = controls[controls.length - 1];
+      const park = controls.find((t) => t.stageControlKind === 'service_park');
+      const dest =
+        (step.kind === 'return_park' || step.kind === 'park_stop') && park ? { lat: park.lat, lon: park.lon } : coord;
+
+      // Primeiro ponto: Parque de Apoio (sem trecho ainda).
+      if (step.kind === 'service_park' || !prev) {
+        const reuseDefault =
+          stageTulipas.length === 0 &&
+          stageSections.length === 1 &&
+          stageSections[0].blockKind === 'DESL';
+        const sec = reuseDefault
+          ? stageSections[0]
+          : createGuidedSection('DESL', 'Deslocamento 1', `${Date.now()}`, 1);
+        const sections = reuseDefault ? stageSections : [...stageSections, sec];
+        const track: StageTrackPoint[] = [
+          { lat: dest.lat, lon: dest.lon, km: 0, speedKmh: tAvg, stageSectionId: sec.id, stageBlockKind: 'DESL' },
+        ];
+        const rows = [
+          makeGuidedTulipa({
+            lat: dest.lat,
+            lon: dest.lon,
+            totalKm: 0,
+            routePointIndex: 0,
+            stageSectionId: sec.id,
+            stageBlockKind: 'DESL',
+            stageControlKind: 'service_park',
+            tulipaIcon: 'fia_service_park',
+            notes: 'PARQUE DE APOIO',
+          }),
+        ];
+        const res = recalculateStageRoadbook(rows, sections, track);
+        setStageSections(res.sections);
+        setStageTrack(track);
+        setStageTulipas(res.tulipas);
+        setStageAnchors([
+          { id: makeAnchorId(), lat: dest.lat, lon: dest.lon, stageSectionId: sec.id, stageBlockKind: 'DESL' },
+        ]);
+        setActiveStageSectionId(sec.id);
+        setOdoKm(0);
+        setSavedToast('Parque de Apoio criado. Agora toque onde fica a Largada da SS1.');
+        window.setTimeout(() => setSavedToast(''), 3200);
+        return;
+      }
+
+      // Trecho entre o controle anterior e o ponto tocado.
+      const legKind: StageBlockKind = step.legBlockKind;
+      const reuseDefault =
+        legKind === 'DESL' &&
+        stageSections.length === 1 &&
+        stageSections[0].blockKind === 'DESL' &&
+        !stageTulipas.some((t) => t.stageSectionId === stageSections[0].id && t.stageControlKind !== 'service_park');
+      const ssCustomName = guidedSsNameRef.current.trim();
+      const secName =
+        legKind === 'SS'
+          ? ssCustomName || `SS${step.ssNumber}`
+          : step.kind === 'return_park'
+            ? 'Deslocamento — Volta ao Parque'
+            : step.kind === 'park_stop'
+              ? 'Deslocamento — Parque de Apoio'
+              : reuseDefault
+                ? 'Deslocamento 1'
+                : guidedSectionName('DESL', stageTulipas, stageSections);
+      const sec = reuseDefault
+        ? { ...stageSections[0], name: secName }
+        : createGuidedSection(
+            legKind,
+            secName,
+            `${Date.now()}`,
+            stageSections.filter((s) => s.blockKind === 'DESL').length + 1
+          );
+      const sections = reuseDefault
+        ? stageSections.map((s) => (s.id === sec.id ? sec : s))
+        : [...stageSections, sec];
+
+      const roadPts = await fetchOsrmRoadRoute(prev, dest);
+      const baseTrack = stageTrack.length > 0 ? stageTrack : [
+        { lat: prev.lat, lon: prev.lon, km: prev.totalKm, stageSectionId: prev.stageSectionId, stageBlockKind: prev.stageBlockKind } as StageTrackPoint,
+      ];
+      const legStartIdx = baseTrack.length - 1;
+      const legPts: StageTrackPoint[] = roadPts.slice(1).map((pt) => ({
+        lat: pt.lat,
+        lon: pt.lon,
+        km: 0,
+        speedKmh: tAvg,
+        stageSectionId: sec.id,
+        stageBlockKind: legKind,
+      }));
+      if (legPts.length === 0) {
+        legPts.push({ lat: dest.lat, lon: dest.lon, km: 0, speedKmh: tAvg, stageSectionId: sec.id, stageBlockKind: legKind });
+      }
+      const track = recalculateStageTrackDistances([...baseTrack, ...legPts], odometerFactor);
+      const endIdx = track.length - 1;
+      const endKm = track[endIdx].km;
+      const legTrack = track.slice(legStartIdx);
+
+      const controlKind: StageControlKind =
+        step.kind === 'ss_start'
+          ? 'ss_start'
+          : step.kind === 'flying_finish'
+            ? 'flying_finish'
+            : 'service_park';
+      const controlRow = makeGuidedTulipa({
+        lat: track[endIdx].lat,
+        lon: track[endIdx].lon,
+        totalKm: endKm,
+        routePointIndex: endIdx,
+        stageSectionId: sec.id,
+        stageBlockKind: legKind,
+        stageControlKind: controlKind,
+        tulipaIcon:
+          controlKind === 'ss_start'
+            ? 'fia_ss_start'
+            : controlKind === 'flying_finish'
+              ? 'fia_flying_finish'
+              : 'fia_service_park',
+        notes:
+          controlKind === 'ss_start'
+            ? `LARGADA ${guidedSsNameRef.current.trim() || `SS${step.ssNumber}`}`
+            : controlKind === 'flying_finish'
+              ? `CHEGADA LANÇADA ${secName}`
+              : step.kind === 'park_stop'
+                ? 'PARQUE DE APOIO'
+                : 'PARQUE DE APOIO (CHEGADA)',
+        resetsOdometer: controlKind === 'ss_start',
+      });
+
+      // Referências automáticas no meio da especial.
+      let refRows: RoadbookTulipa[] = [];
+      if (legKind === 'SS') {
+        const legKm = endKm - (track[legStartIdx]?.km ?? 0);
+        const osmRes = await fetchOsmRoadJunctionsAlongTrack(legTrack, 9000).catch(() => ({
+          hints: [],
+          osmAvailable: false,
+        }));
+        const gen = generateAutoReferencesFromRoute(legTrack, [], {
+          speedMode,
+          avgSpeedKmh: tAvg,
+          avgSpeedKmhB: tAvgB,
+          avgSpeedKmhC: tAvgC,
+          defaultStageName: DEFAULT_STAGE_FALLBACK,
+          odometerCalibrationFactor: odometerFactor,
+          osmIntersections: osmRes.hints,
+          osmAvailable: osmRes.osmAvailable,
+        });
+        const startKm = track[legStartIdx]?.km ?? 0;
+        refRows = gen.tulipas
+          .filter((t) => t.totalKm > 0.05 && t.totalKm < legKm - 0.05)
+          .map((t) =>
+            makeGuidedTulipa({
+              ...t,
+              totalKm: Number((startKm + t.totalKm).toFixed(3)),
+              routePointIndex:
+                typeof t.routePointIndex === 'number' ? legStartIdx + t.routePointIndex : undefined,
+              stageSectionId: sec.id,
+              stageBlockKind: 'SS',
+              stageControlKind: 'none',
+              isPc: false,
+              isHiddenSecretPc: false,
+              resetsOdometer: false,
+            })
+          );
+        if (refRows.length === 0) {
+          refRows = buildBendReferences(legTrack, {
+            kmOffset: startKm - (legTrack[0]?.km ?? 0),
+            indexOffset: legStartIdx,
+          }).map((b) =>
+            makeGuidedTulipa({
+              lat: b.lat,
+              lon: b.lon,
+              totalKm: b.totalKm,
+              routePointIndex: b.routePointIndex,
+              cap: b.cap,
+              tulipaIcon: b.icon,
+              notes: b.notes,
+              stageSectionId: sec.id,
+              stageBlockKind: 'SS',
+              stageControlKind: 'none',
+            })
+          );
+        }
+      }
+
+      const rows = [...stageTulipas, ...refRows, controlRow].sort((a, b) => a.totalKm - b.totalKm);
+      const res = recalculateStageRoadbook(rows, sections, track);
+      setStageSections(res.sections);
+      setStageTrack(track);
+      setStageTulipas(enrichTulipasWithRouteCap(res.tulipas, track, true));
+      setStageAnchors((prevAnchors) => [
+        ...prevAnchors,
+        { id: makeAnchorId(), lat: dest.lat, lon: dest.lon, stageSectionId: sec.id, stageBlockKind: legKind },
+      ]);
+      setActiveStageSectionId(sec.id);
+      setOdoKm(endKm);
+      if (step.kind === 'flying_finish') { guidedSsNameRef.current = ''; setGuidedSsName(''); }
+      const next = deriveGuidedNextStep(res.tulipas);
+      setSavedToast(
+        step.kind === 'return_park'
+          ? 'Roteiro fechado no Parque de Apoio ✓'
+          : `${secName} criado (${(endKm - (track[legStartIdx]?.km ?? 0)).toFixed(2)} km${refRows.length ? ` · ${refRows.length} referências` : ''}). ${next.title}.`
+      );
+      window.setTimeout(() => setSavedToast(''), 3800);
+    } finally {
+      setGuidedBusy(false);
+    }
+  };
+
+  const armGuidedStep = () => {
+    if (!guidedStep || guidedStep.finished) return;
+    const step = guidedStep;
+    armPlacement(step.title, (coord) => {
+      void placeGuidedPoint(step, coord);
+    });
+  };
+
+  const handleReturnToPark = () => {
+    if (!guidedStep?.canReturnToPark) return;
+    void placeGuidedPoint(
+      { ...guidedStep, kind: 'return_park', legBlockKind: 'DESL' },
+      { lat: 0, lon: 0 }
+    );
+  };
+
+  // Parque de Apoio entre voltas (SS1 SS2 SS3 → apoio → SS1 SS2 SS3…).
+  const handleParkStop = () => {
+    if (!guidedStep?.canReturnToPark) return;
+    void placeGuidedPoint(
+      { ...guidedStep, kind: 'park_stop', legBlockKind: 'DESL' },
+      { lat: 0, lon: 0 }
+    );
+  };
+
+  const previousStages = stageSections.filter((s) => s.blockKind === 'SS');
+
+  // Repetir especial já criada: deslocamento até a mesma largada + nova
+  // passagem pela mesma pista (mesmo nome, passagem numerada), em qualquer ordem.
+  const handleRepeatStage = async (sourceSecId: string) => {
+    if (guidedBusy || !guidedStep || guidedStep.kind !== 'ss_start') return;
+    const sourceSec = stageSections.find((s) => s.id === sourceSecId);
+    const srcRows = stageTulipas.filter((t) => t.stageSectionId === sourceSecId);
+    const srcFinish = srcRows.find((t) => t.stageControlKind === 'flying_finish');
+    const srcStart =
+      srcRows.find((t) => t.stageControlKind === 'ss_start') ||
+      [...stageTulipas]
+        .filter((t) => t.stageControlKind === 'ss_start' && srcFinish && t.totalKm <= srcFinish.totalKm)
+        .sort((a, b) => b.totalKm - a.totalKm)[0];
+    const controls = guidedFlowControls(stageTulipas);
+    const prev = controls[controls.length - 1];
+    if (!sourceSec || !srcStart || !srcFinish || !prev) return;
+    setGuidedBusy(true);
+    try {
+      const passage =
+        stageSections.filter(
+          (s) => s.blockKind === 'SS' && s.name.replace(/\s+\d+$/, '') === sourceSec.name.replace(/\s+\d+$/, '')
+        ).length + 1;
+      const baseName = sourceSec.name.replace(/\s+\d+$/, '');
+      const newName = /^SS\d+$/.test(baseName) ? `SS${guidedStep.ssNumber}` : `${baseName} ${passage}`;
+      const deslSec = createGuidedSection(
+        'DESL',
+        guidedSectionName('DESL', stageTulipas, stageSections),
+        `${Date.now()}d`,
+        stageSections.filter((s) => s.blockKind === 'DESL').length + 1
+      );
+      const ssSec = createGuidedSection('SS', newName, `${Date.now()}s`, 0);
+
+      let track = stageTrack.length > 0 ? [...stageTrack] : [
+        { lat: prev.lat, lon: prev.lon, km: prev.totalKm, stageSectionId: prev.stageSectionId, stageBlockKind: prev.stageBlockKind } as StageTrackPoint,
+      ];
+      const appendLeg = async (
+        from: { lat: number; lon: number },
+        to: { lat: number; lon: number },
+        sec: StageSectionHeader,
+        kind: StageBlockKind
+      ) => {
+        const road = await fetchOsrmRoadRoute(from, to);
+        const pts = road.slice(1).map((pt) => ({
+          lat: pt.lat, lon: pt.lon, km: 0, speedKmh: tAvg, stageSectionId: sec.id, stageBlockKind: kind,
+        }));
+        if (pts.length === 0) pts.push({ lat: to.lat, lon: to.lon, km: 0, speedKmh: tAvg, stageSectionId: sec.id, stageBlockKind: kind });
+        const startIdx = track.length - 1;
+        track = recalculateStageTrackDistances([...track, ...pts], odometerFactor);
+        return { startIdx, endIdx: track.length - 1, endKm: track[track.length - 1].km };
+      };
+
+      const desl = await appendLeg(prev, srcStart, deslSec, 'DESL');
+      const startRow = makeGuidedTulipa({
+        lat: track[desl.endIdx].lat, lon: track[desl.endIdx].lon, totalKm: desl.endKm,
+        routePointIndex: desl.endIdx, stageSectionId: deslSec.id, stageBlockKind: 'DESL',
+        stageControlKind: 'ss_start', tulipaIcon: 'fia_ss_start',
+        notes: `LARGADA ${newName}`, resetsOdometer: true,
+      });
+      const ss = await appendLeg(srcStart, srcFinish, ssSec, 'SS');
+      const finishRow = makeGuidedTulipa({
+        lat: track[ss.endIdx].lat, lon: track[ss.endIdx].lon, totalKm: ss.endKm,
+        routePointIndex: ss.endIdx, stageSectionId: ssSec.id, stageBlockKind: 'SS',
+        stageControlKind: 'flying_finish', tulipaIcon: 'fia_flying_finish',
+        notes: `CHEGADA LANÇADA ${newName}`,
+      });
+      // Referências copiadas da passagem original, deslocadas para o novo km.
+      const kmDelta = desl.endKm - srcStart.totalKm;
+      const refRows = srcRows
+        .filter((t) => !t.stageControlKind || t.stageControlKind === 'none')
+        .map((t) => {
+          const km = Number((t.totalKm + kmDelta).toFixed(3));
+          let idx = ss.startIdx;
+          let best = Infinity;
+          track.forEach((pt, i) => {
+            const d = Math.abs(pt.km - km);
+            if (i >= ss.startIdx && d < best) { best = d; idx = i; }
+          });
+          return makeGuidedTulipa({
+            ...t, totalKm: km, routePointIndex: idx,
+            stageSectionId: ssSec.id, stageBlockKind: 'SS', stageControlKind: 'none',
+          });
+        });
+
+      const sections = [...stageSections, deslSec, ssSec];
+      const rows = [...stageTulipas, startRow, ...refRows, finishRow].sort((a, b) => a.totalKm - b.totalKm);
+      const res = recalculateStageRoadbook(rows, sections, track);
+      setStageSections(res.sections);
+      setStageTrack(track);
+      setStageTulipas(enrichTulipasWithRouteCap(res.tulipas, track, true));
+      setActiveStageSectionId(ssSec.id);
+      setOdoKm(ss.endKm);
+      setSavedToast(`${newName} criada repetindo ${sourceSec.name}. ${deriveGuidedNextStep(res.tulipas).title}.`);
+      window.setTimeout(() => setSavedToast(''), 3800);
+    } finally {
+      setGuidedBusy(false);
+    }
+  };
+
+  const handleGuidedItineraryPdf = async () => {
+    if (itinerarySequence.length > 0) {
+      const blocks = sequenceToItineraryBlocks(itinerarySequence, stageSections, stageTulipas, parkCoord);
+      await exportStageItineraryPdf(
+        {
+          ...event,
+          name: eventName.trim() || event.name,
+          date: eventDate,
+          location: eventLocation.trim() || event.location,
+          stageSections: blocks.sections,
+          stageTrack: blocks.track,
+          stageRoadbook: {
+            id: event.stageRoadbook?.id || `rb_stage_${event.id}`,
+            eventName: eventName.trim() || event.name,
+            fileName: event.stageRoadbook?.fileName || `${event.id}_stage.nbp`,
+            sourceFormat: 'STAGE_FIA',
+            speedMode: 'single',
+            tulipas: blocks.tulipas,
+            countV: blocks.tulipas.length,
+            countD: 0,
+            countN: 0,
+            totalKm: blocks.track[blocks.track.length - 1]?.km ?? 0,
+          },
+        },
+        { pageFormat: pdfPageFormat }
+      );
+      return;
+    }
+    const synced = recalculateStageRoadbook(stageTulipas, stageSections, stageTrack);
+    await exportStageItineraryPdf(
+      {
+        ...event,
+        name: eventName.trim() || event.name,
+        date: eventDate,
+        location: eventLocation.trim() || event.location,
+        stageSections: synced.sections,
+        stageTrack,
+        stageRoadbook: {
+          id: event.stageRoadbook?.id || `rb_stage_${event.id}`,
+          eventName: eventName.trim() || event.name,
+          fileName: event.stageRoadbook?.fileName || `${event.id}_stage.nbp`,
+          sourceFormat: 'STAGE_FIA',
+          speedMode: 'single',
+          tulipas: synced.tulipas,
+          countV: synced.tulipas.length,
+          countD: 0,
+          countN: 0,
+          totalKm: synced.totalKm,
+        },
+      },
+      { pageFormat: pdfPageFormat }
+    );
+  };
+
   const handleGenerateAutoPcs = () => {
     if (isVelocidadeMode) return;
     const parsedInterval = Number(String(autoPcIntervalKm).replace(',', '.'));
@@ -3586,64 +4054,52 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         osmAvailable: osmRes.osmAvailable,
       });
 
+      let addedRefs = res.generatedCount;
       if (isVelocidadeMode) {
-        const secById = new Map(stageSections.map((s) => [s.id, s]));
-        const tagged = res.tulipas.map((t, ti) => {
-          const trackPt =
-            typeof t.routePointIndex === 'number' && trackForAuto[t.routePointIndex]
-              ? trackForAuto[t.routePointIndex]
-              : undefined;
-          const secId = t.stageSectionId || trackPt?.stageSectionId || activeStageSection?.id;
-          const secObj = secId ? secById.get(secId) : undefined;
-          const bKind =
-            t.stageBlockKind || trackPt?.stageBlockKind || secObj?.blockKind || activeStageSection?.blockKind || 'DESL';
-
-          const prevTrackPt =
-            ti > 0 && typeof res.tulipas[ti - 1]?.routePointIndex === 'number'
-              ? trackForAuto[res.tulipas[ti - 1].routePointIndex!]
-              : undefined;
-          const prevSecId = prevTrackPt?.stageSectionId || res.tulipas[ti - 1]?.stageSectionId;
-          const nextTrackPt =
-            ti < res.tulipas.length - 1 && typeof res.tulipas[ti + 1]?.routePointIndex === 'number'
-              ? trackForAuto[res.tulipas[ti + 1].routePointIndex!]
-              : undefined;
-          const nextSecId = nextTrackPt?.stageSectionId || res.tulipas[ti + 1]?.stageSectionId;
-
-          const isFirst = ti === 0;
-          const isLast = ti === res.tulipas.length - 1;
-          const isStartOfSection = isFirst || (Boolean(secId) && secId !== prevSecId);
-          const isEndOfSection = isLast || (Boolean(secId) && secId !== nextSecId);
-
-          const ctrl: StageControlKind =
-            t.stageControlKind ||
-            (isStartOfSection && bKind === 'SS'
-              ? 'ss_start'
-              : isEndOfSection && bKind === 'SS'
-                ? 'stop'
-                : isEndOfSection && bKind === 'DESL'
-                  ? 'ch'
-                  : 'none');
-
+        // Mescla com o que já existe (controles Parque/Largada/Chegada NÃO são
+        // apagados) e, sem cruzamentos OSM, gera referências nas curvas da
+        // rota — antes substituía tudo e gerava zero no meio do trecho.
+        const totalKm = trackForAuto[trackForAuto.length - 1]?.km ?? res.totalRouteKm;
+        const nearExisting = (km: number) =>
+          stageTulipas.some((t) => Math.abs(t.totalKm - km) < 0.04);
+        const secForKm = (km: number, routePointIndex?: number) => {
+          const pt =
+            typeof routePointIndex === 'number' ? trackForAuto[routePointIndex] : undefined;
           return {
+            stageSectionId: pt?.stageSectionId || activeStageSection?.id,
+            stageBlockKind: pt?.stageBlockKind || activeStageSection?.blockKind || ('DESL' as StageBlockKind),
+          };
+        };
+        let fresh: RoadbookTulipa[] = res.tulipas
+          .filter((t) => t.totalKm > 0.05 && t.totalKm < totalKm - 0.05 && !nearExisting(t.totalKm))
+          .map((t) => ({
             ...t,
+            ...secForKm(t.totalKm, t.routePointIndex),
+            stageControlKind: 'none' as StageControlKind,
             isPc: false,
             isHiddenSecretPc: false,
-            stageSectionId: secId,
-            stageBlockKind: bKind,
-            stageControlKind: ctrl,
-            chLabel: ctrl === 'ch' ? t.chLabel || secObj?.chCode || 'CH' : t.chLabel,
-            resetsOdometer: ctrl === 'ss_start' ? true : t.resetsOdometer,
-            tulipaIcon:
-              ctrl === 'ss_start'
-                ? 'fia_ss_start'
-                : ctrl === 'stop'
-                  ? 'fia_stop'
-                  : ctrl === 'ch'
-                    ? 'fia_ch'
-                    : t.tulipaIcon,
-          };
-        });
-        const stageRes = recalculateStageRoadbook(tagged, stageSections, trackForAuto);
+            resetsOdometer: false,
+          }));
+        if (fresh.length === 0) {
+          fresh = buildBendReferences(trackForAuto)
+            .filter((b) => !nearExisting(b.totalKm))
+            .map((b) =>
+              makeGuidedTulipa({
+                lat: b.lat,
+                lon: b.lon,
+                totalKm: b.totalKm,
+                routePointIndex: b.routePointIndex,
+                cap: b.cap,
+                tulipaIcon: b.icon,
+                notes: b.notes,
+                ...secForKm(b.totalKm, b.routePointIndex),
+                stageControlKind: 'none',
+              })
+            );
+        }
+        addedRefs = fresh.length;
+        const merged = [...stageTulipas, ...fresh].sort((a, b) => a.totalKm - b.totalKm);
+        const stageRes = recalculateStageRoadbook(merged, stageSections, trackForAuto);
         setStageTulipas(enrichTulipasWithRouteCap(stageRes.tulipas, trackForAuto, true));
         setStageSections(stageRes.sections);
         setOdoKm(stageRes.totalKm);
@@ -3654,7 +4110,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
       setShowAutoPcPopover(false);
       setSavedToast(
-        `🪄 ${res.generatedCount} referências geradas (${res.totalRouteKm.toFixed(3)} km)${
+        `🪄 ${addedRefs} referências geradas (${res.totalRouteKm.toFixed(3)} km)${
           res.osmIntersectionsUsed > 0
             ? ` · ${res.osmIntersectionsUsed} cruzamento(s)/entroncamento(s) reais OSM`
             : osmRes.osmAvailable
@@ -3752,6 +4208,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       stageTrack,
       stageAnchors,
       stageSections: syncedStage.sections,
+      stageItinerarySequence: itinerarySequence,
       teams,
       updatedAtIso: new Date().toISOString(),
     };
@@ -3827,12 +4284,12 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       JSON.stringify({
         eventName, eventDate, eventLocation, odometerFactor, speedMode,
         tulipas, officialTrack, officialAnchors,
-        stageSections, stageTrack, stageAnchors, stageTulipas, teams,
+        stageSections, stageTrack, stageAnchors, stageTulipas, teams, itinerarySequence,
       }),
     [
       eventName, eventDate, eventLocation, odometerFactor, speedMode,
       tulipas, officialTrack, officialAnchors,
-      stageSections, stageTrack, stageAnchors, stageTulipas, teams,
+      stageSections, stageTrack, stageAnchors, stageTulipas, teams, itinerarySequence,
     ]
   );
   const lastSavedFingerprintRef = useRef<string | null>(null);
@@ -4956,6 +5413,147 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   </div>
                 )}
               </div>
+
+              {isVelocidadeMode && guidedStep && (
+                <div className="shrink-0 mx-2.5 mt-2.5 rounded-2xl border border-amber-400/50 bg-amber-400/10 p-3">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                    🏁 Montar roteiro por pontos
+                  </div>
+                  <div className="mt-1 text-sm font-black text-[var(--text-primary)]">
+                    {guidedStep.title}
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+                    {guidedStep.hint}
+                  </div>
+                  {(guidedStep.kind === 'ss_start' || guidedStep.kind === 'flying_finish') && (
+                    <input
+                      value={guidedSsName}
+                      onChange={(e) => { setGuidedSsName(e.target.value); guidedSsNameRef.current = e.target.value; }}
+                      placeholder={`Nome da especial SS${guidedStep.ssNumber} (ex.: SS Paludo)`}
+                      className="mt-2 w-full min-h-[38px] px-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-sm font-bold text-[var(--text-primary)]"
+                    />
+                  )}
+                  {!guidedStep.finished && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={guidedBusy}
+                        onClick={armGuidedStep}
+                        className="min-h-[38px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[11px] font-black uppercase text-zinc-950 disabled:opacity-50"
+                        title="Depois toque no mapa exatamente onde fica o ponto"
+                      >
+                        {guidedBusy ? 'Traçando rota…' : '📍 Colocar ponto no mapa'}
+                      </button>
+                      {guidedStep.canReturnToPark && (
+                        <button
+                          type="button"
+                          disabled={guidedBusy}
+                          onClick={handleParkStop}
+                          className="min-h-[38px] px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-[11px] font-black uppercase text-white disabled:opacity-50"
+                          title="Deslocamento até o Parque de Apoio entre voltas, sem fechar o roteiro"
+                        >
+                          🅿️ Parque de Apoio (volta)
+                        </button>
+                      )}
+                      {guidedStep.kind === 'ss_start' && previousStages.map((sec) => (
+                        <button
+                          key={sec.id}
+                          type="button"
+                          disabled={guidedBusy}
+                          onClick={() => void handleRepeatStage(sec.id)}
+                          className="min-h-[38px] px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-[11px] font-black uppercase text-white disabled:opacity-50"
+                          title={`Nova passagem pela mesma pista ${sec.name} (mesma largada e chegada)`}
+                        >
+                          🔁 Repetir {sec.name}
+                        </button>
+                      ))}
+                      {guidedStep.canReturnToPark && (
+                        <button
+                          type="button"
+                          disabled={guidedBusy}
+                          onClick={handleReturnToPark}
+                          className="min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[11px] font-black uppercase text-white disabled:opacity-50"
+                          title="Cria o deslocamento de volta até o Parque de Apoio e fecha o roteiro"
+                        >
+                          🏁 Voltar ao Parque de Apoio
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {isVelocidadeMode && stageTulipas.length > 0 && (
+                <div className="shrink-0 mx-2.5 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleGuidedItineraryPdf()}
+                    className="w-full min-h-[38px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-black uppercase text-[var(--text-primary)]"
+                    title="Folha de itinerário pros competidores: km de especial/deslocamento/total, tempos e médias por bloco"
+                  >
+                    📄 Folha de Itinerário (PDF)
+                  </button>
+                </div>
+              )}
+
+              {isVelocidadeMode && (
+                <div className="shrink-0 mx-2.5 mt-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-sky-300">
+                    🗓️ Etapa 2 · Montar Itinerário (ordem das voltas)
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+                    Adicione especiais já criadas e paradas na ordem da prova — ex.: SS1, SS2, SS3, Apoio, SS1, SS2, Apoio, SS3. Deslocamentos são calculados automaticamente.
+                  </div>
+                  {itinerarySequence.length === 0 && previousStages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setItinerarySequence(seedSequenceFromBlocks(stageSections, stageTulipas))}
+                      className="mt-2 min-h-[34px] px-2.5 rounded-xl bg-sky-600/20 border border-sky-400/50 text-[11px] font-black uppercase text-sky-200"
+                    >
+                      Começar com as especiais criadas
+                    </button>
+                  )}
+                  <div className="mt-2 space-y-1">
+                    {sequenceRows?.rows.map((row, idx) => (
+                      <div key={row.item.id} className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] px-2 py-1.5">
+                        <span className="font-mono text-[10px] font-black text-[var(--text-secondary)]">{idx + 1}.</span>
+                        <span className="flex-1 min-w-0 truncate text-xs font-black text-[var(--text-primary)]">
+                          {row.item.kind === 'ss' ? '🏁 ' : row.item.kind === 'park' ? '🅿️ ' : row.item.kind === 'fuel' ? '⛽ ' : row.item.kind === 'regroup' ? '🔄 ' : '🔒 '}
+                          {row.item.name}
+                        </span>
+                        <span className="font-mono text-[10px] text-[var(--text-secondary)] whitespace-nowrap">
+                          {row.liaisonKm > 0 ? `desl ${row.liaisonKm.toFixed(2)} · ` : ''}{row.peKm > 0 ? `PE ${row.peKm.toFixed(2)} km` : ''}
+                        </span>
+                        <button type="button" title="Subir" onClick={() => moveSequenceItem(idx, -1)} className="px-1.5 py-1 rounded-lg bg-[var(--bg-card)] text-xs font-black">↑</button>
+                        <button type="button" title="Descer" onClick={() => moveSequenceItem(idx, 1)} className="px-1.5 py-1 rounded-lg bg-[var(--bg-card)] text-xs font-black">↓</button>
+                        <button type="button" title="Remover" onClick={() => setItinerarySequence((prev) => prev.filter((_, i) => i !== idx))} className="px-1.5 py-1 rounded-lg bg-rose-500/20 text-rose-300 text-xs font-black">✕</button>
+                      </div>
+                    ))}
+                    {itinerarySequence.length === 0 && (
+                      <div className="text-[11px] font-semibold text-[var(--text-secondary)]">Sequência vazia — crie as especiais no mapa (etapa 1) e adicione aqui.</div>
+                    )}
+                  </div>
+                  {sequenceRows && itinerarySequence.length > 0 && (
+                    <div className="mt-2 font-mono text-[11px] font-black text-amber-300">
+                      PE {sequenceRows.peKm.toFixed(2)} km · Deslocamento {sequenceRows.liaisonKm.toFixed(2)} km · Total {sequenceRows.totalKm.toFixed(2)} km
+                    </div>
+                  )}
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {previousStages.map((sec) => (
+                      <button key={sec.id} type="button" onClick={() => addSequenceItem('ss', sec.id, sec.name)}
+                        className="min-h-[34px] px-2.5 rounded-xl bg-red-600/20 border border-red-400/50 text-[11px] font-black uppercase text-red-200">
+                        + {sec.name}
+                      </button>
+                    ))}
+                    {(['park', 'fuel', 'regroup', 'parc_ferme'] as StageItineraryItemKind[]).map((kind) => (
+                      <button key={kind} type="button" onClick={() => addSequenceItem(kind)}
+                        className="min-h-[34px] px-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-black uppercase text-[var(--text-primary)]">
+                        + {ITINERARY_ITEM_LABELS[kind]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {isVelocidadeMode && (
                 <StageSectionPanel

@@ -41,6 +41,16 @@ export interface StageSectionHeader {
   etapaTotalDistanceKm?: number;
 }
 
+export type StageItineraryItemKind = 'ss' | 'park' | 'fuel' | 'regroup' | 'parc_ferme';
+
+export interface StageItineraryItem {
+  id: string;
+  kind: StageItineraryItemKind;
+  /** Especial existente (kind='ss'). */
+  sectionId?: string;
+  name: string;
+}
+
 export interface RoadbookTulipa {
   tulipa: number;
   type: TulipaType;
@@ -535,6 +545,8 @@ export interface RallyEvent {
   stageFuelRangeKm?: number;
   /** Velocidade: tempos lançados manualmente pelo admin (Tempos & Resultados). */
   stageResults?: StageResultsData;
+  /** Velocidade: sequência montada do itinerário (SS/apoio/reabastecimento…). */
+  stageItinerarySequence?: StageItineraryItem[];
   pcs: EventCheckPoint[];
   teams: TeamRegistration[];
   createdAtIso: string;

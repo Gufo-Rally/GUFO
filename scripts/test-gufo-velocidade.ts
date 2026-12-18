@@ -292,4 +292,87 @@ check('resultados Scorpus: soma, penalização, bônus, diffs, NC/NL', () => {
   assert.equal(ssv?.rows[0].status, 'NL');
 });
 
+import { buildBendReferences, deriveGuidedNextStep } from '../src/utils/stageGuidedFlow';
+
+check('fluxo guiado: Parque→Largada→Chegada→Largada→volta ao parque', () => {
+  const park = tulipa({ totalKm: 0, stageControlKind: 'service_park' });
+  const start1 = tulipa({ totalKm: 5, stageControlKind: 'ss_start' });
+  const finish1 = tulipa({ totalKm: 15, stageControlKind: 'flying_finish' });
+  const start2 = tulipa({ totalKm: 20, stageControlKind: 'ss_start' });
+  const finish2 = tulipa({ totalKm: 32, stageControlKind: 'flying_finish' });
+  const midPark = tulipa({ totalKm: 36, stageControlKind: 'service_park', notes: 'PARQUE DE APOIO' });
+  const back = tulipa({ totalKm: 40, stageControlKind: 'service_park', notes: 'PARQUE DE APOIO (CHEGADA)' });
+
+  let step = deriveGuidedNextStep([]);
+  assert.equal(step.kind, 'service_park');
+  step = deriveGuidedNextStep([park]);
+  assert.equal(step.kind, 'ss_start');
+  assert.equal(step.ssNumber, 1);
+  assert.equal(step.legBlockKind, 'DESL');
+  assert.equal(step.canReturnToPark, false);
+  step = deriveGuidedNextStep([park, start1]);
+  assert.equal(step.kind, 'flying_finish');
+  assert.equal(step.legBlockKind, 'SS');
+  step = deriveGuidedNextStep([park, start1, finish1]);
+  assert.equal(step.kind, 'ss_start');
+  assert.equal(step.ssNumber, 2);
+  assert.equal(step.legBlockKind, 'DESL');
+  assert.equal(step.canReturnToPark, true);
+  step = deriveGuidedNextStep([park, start1, finish1, start2, finish2]);
+  assert.equal(step.ssNumber, 3);
+  assert.equal(step.canReturnToPark, true);
+  step = deriveGuidedNextStep([park, start1, finish1, midPark]);
+  assert.equal(step.finished, false);
+  assert.equal(step.kind, 'ss_start');
+  assert.equal(step.ssNumber, 2);
+  step = deriveGuidedNextStep([park, start1, finish1, back]);
+  assert.equal(step.finished, true);
+});
+
+check('referências por curvas quando OSM não traz cruzamentos', () => {
+  const track: StageTrackPoint[] = [
+    { lat: -27.67, lon: -52.35, km: 0 },
+    { lat: -27.66, lon: -52.35, km: 1.11 },
+    { lat: -27.66, lon: -52.34, km: 2.1 },
+    { lat: -27.65, lon: -52.34, km: 3.21 },
+  ];
+  const refs = buildBendReferences(track);
+  assert.ok(refs.length >= 2);
+  assert.ok(refs.every((r) => r.totalKm > 0.15 && r.totalKm < 3.06));
+});
+
+import { computeSequenceRows, sequenceToItineraryBlocks } from '../src/utils/stageItinerarySequence';
+
+check('sequência do itinerário: SS, apoio, SS repetida com deslocamentos', () => {
+  const sections = [
+    section({ id: 'ss1', blockKind: 'SS', name: 'SS Paludo', timeAllowedStr: '00:30' }),
+    section({ id: 'ss2', blockKind: 'SS', name: 'SS Sicredi', timeAllowedStr: '00:30' }),
+  ];
+  const tulipas = [
+    tulipa({ totalKm: 0, lat: -27.67, lon: -52.35, stageSectionId: 'ss1', stageControlKind: 'ss_start' }),
+    tulipa({ totalKm: 8.28, lat: -27.60, lon: -52.30, stageSectionId: 'ss1', stageControlKind: 'flying_finish' }),
+    tulipa({ totalKm: 20, lat: -27.58, lon: -52.28, stageSectionId: 'ss2', stageControlKind: 'ss_start' }),
+    tulipa({ totalKm: 36.2, lat: -27.50, lon: -52.20, stageSectionId: 'ss2', stageControlKind: 'flying_finish' }),
+  ];
+  const park = { lat: -27.67286, lon: -52.3512 };
+  const seq = [
+    { id: '1', kind: 'ss' as const, sectionId: 'ss1', name: 'SS Paludo' },
+    { id: '2', kind: 'ss' as const, sectionId: 'ss2', name: 'SS Sicredi' },
+    { id: '3', kind: 'park' as const, name: 'Parque de Apoio' },
+    { id: '4', kind: 'ss' as const, sectionId: 'ss1', name: 'SS Paludo' },
+    { id: '5', kind: 'fuel' as const, name: 'Reabastecimento' },
+    { id: '6', kind: 'parc_ferme' as const, name: 'Parque Fechado' },
+  ];
+  const { rows, peKm, liaisonKm, totalKm } = computeSequenceRows(seq, sections, tulipas, park);
+  assert.equal(rows.length, 6);
+  assert.equal(peKm, 32.76);
+  assert.ok(liaisonKm > 0);
+  assert.equal(totalKm, Number((peKm + liaisonKm).toFixed(3)));
+  const blocks = sequenceToItineraryBlocks(seq, sections, tulipas, park);
+  const itin = buildStageItinerary({ sections: blocks.sections, tulipas: blocks.tulipas, track: blocks.track });
+  assert.ok(itin.rows.some((r) => r.name === 'SS Paludo' && r.peKm === 8.28));
+  assert.ok(Math.abs(itin.totals.peKm - 32.76) < 0.01);
+  assert.ok(itin.totals.totalKm > itin.totals.peKm);
+});
+
 console.log(`\n${passed} testes passaram.`);
