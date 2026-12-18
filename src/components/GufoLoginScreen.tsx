@@ -24,33 +24,7 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
   const secretTapCountRef = useRef(0);
   const secretTapTimerRef = useRef<number | null>(null);
 
-  const videoSrc = `${import.meta.env.BASE_URL}assets/gufo-login.mp4`;
-  const posterSrc = `${import.meta.env.BASE_URL}assets/gufo-login-poster.jpg`;
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [reducedMotion] = useState(
-    () =>
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  );
-
-  // Som só pode tocar após interação: na primeira, desmuta e reinicia
-  // para ouvir a frase do GUFO desde o começo. Uma vez só.
-  useEffect(() => {
-    if (reducedMotion) return;
-    const unlock = () => {
-      const v = videoRef.current;
-      if (!v) return;
-      v.muted = false;
-      v.currentTime = 0;
-      void v.play().catch(() => undefined);
-    };
-    window.addEventListener('pointerdown', unlock, { once: true });
-    window.addEventListener('keydown', unlock, { once: true });
-    return () => {
-      window.removeEventListener('pointerdown', unlock);
-      window.removeEventListener('keydown', unlock);
-    };
-  }, [reducedMotion]);
+  const gifSrc = `${import.meta.env.BASE_URL}assets/gufo-login.gif`;
 
   useEffect(() => {
     return () => {
@@ -100,36 +74,26 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
 
   return (
     <div className="relative flex min-h-dvh flex-col justify-end overflow-hidden bg-black px-4 pt-safe pb-safe text-[var(--ps-text)]">
-      {/* GUFO animado falante em tela cheia, integrado ao fundo (sem quadrado) */}
-      {reducedMotion ? (
+      {/* GUFO com caderno (GIF transparente, balançando), corpo inteiro
+          integrado ao fundo preto, acima dos textos — sem quadrado */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 flex justify-center pt-safe"
+      >
         <img
-          src={posterSrc}
+          src={gifSrc}
           alt=""
-          aria-hidden="true"
           draggable={false}
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[center_22%]"
+          className="h-[54dvh] max-h-[560px] w-auto max-w-[92vw] object-contain drop-shadow-[0_18px_36px_rgba(0,0,0,0.65)]"
         />
-      ) : (
-        <video
-          ref={videoRef}
-          src={videoSrc}
-          poster={posterSrc}
-          autoPlay
-          muted
-          loop
-          playsInline
-          preload="auto"
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[center_22%]"
-        />
-      )}
-      {/* Degradê para preto na parte inferior, atrás dos textos e do card */}
+      </div>
+      {/* Degradê suave para preto na parte inferior, atrás dos textos */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'radial-gradient(90% 75% at 50% 34%, transparent 55%, rgba(0,0,0,0.85) 100%), linear-gradient(to bottom, transparent 38%, rgba(0,0,0,0.55) 62%, #000 88%)',
+            'radial-gradient(85% 60% at 50% 30%, rgba(255,255,255,0.06) 0%, transparent 60%), linear-gradient(to bottom, transparent 52%, rgba(0,0,0,0.65) 78%, #000 94%)',
         }}
       />
 
