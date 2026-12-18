@@ -1502,6 +1502,18 @@ export interface OsmIntersectionHint {
   roadNames: string[];
   /** Ângulos absolutos (bússola 0..360°) de todas as vias saindo deste nó */
   wayBearingsDeg: number[];
+  /** Nome/ref da via de saída (a que o carro segue após o cruzamento). */
+  exitRoadName?: string;
+  /** Nome/ref da via de entrada (a que o carro vinha). */
+  entryRoadName?: string;
+  /** Nomes/refs das vias laterais que cruzam/entram neste ponto. */
+  crossingRoadNames?: string[];
+}
+
+export interface OsmWayLite {
+  id: number;
+  name?: string;
+  nodes: number[];
 }
 
 export interface OsmRoadQueryResult {
@@ -2129,8 +2141,8 @@ export async function fetchOsmRoadJunctionsAlongTrack(
             Math.min(totalKm, hitKm + 0.30)
           );
           if (
-            midDistToTrack <= Math.min(6, arm.midCoord.walkedM * 0.3) ||
-            farDistToTrack <= Math.min(7.5, arm.farCoord.walkedM * 0.3)
+            midDistToTrack <= Math.min(4, arm.midCoord.walkedM * 0.2) ||
+            farDistToTrack <= Math.min(5, arm.farCoord.walkedM * 0.2)
           ) {
             continue;
           }
@@ -2207,6 +2219,34 @@ export async function fetchOsmRoadJunctionsAlongTrack(
       }
     }
 
+    // Nós compartilhados: garante referência em TODA entrada/cruzamento,
+    // inclusive seguir em frente cruzando outra rua.
+    const nodeHints = detectOsmNodeJunctionHints(track, ways, nodesById);
+    for (const nh of nodeHints) {
+      const sameCorner = hints.find(
+        (ex) =>
+          Math.abs(ex.km - nh.km) * 1000 <= 15 &&
+          haversineMeters(ex.lat, ex.lon, nh.lat, nh.lon) <= 20
+      );
+      if (sameCorner) {
+        sameCorner.wayBearingsDeg = clusterBearingsDeg(
+          [...sameCorner.wayBearingsDeg, ...nh.wayBearingsDeg],
+          18
+        );
+        sameCorner.exitRoadName = sameCorner.exitRoadName || nh.exitRoadName;
+        sameCorner.entryRoadName = sameCorner.entryRoadName || nh.entryRoadName;
+        sameCorner.crossingRoadNames =
+          sameCorner.crossingRoadNames || nh.crossingRoadNames;
+        sameCorner.roadNames = Array.from(
+          new Set([...sameCorner.roadNames, ...nh.roadNames])
+        );
+      } else {
+        hints.push(nh);
+      }
+    }
+    hints.sort((a, b) => a.km - b.km);
+    enrichOsmHintRoadNames(hints, ways, nodesById);
+
     return { hints, osmAvailable: true };
   } catch {
     return { hints: [], osmAvailable: false };
@@ -2219,6 +2259,173 @@ export async function fetchOsmRoadIntersectionsAlongTrack(
 ): Promise<OsmIntersectionHint[]> {
   const res = await fetchOsmRoadJunctionsAlongTrack(track, timeoutMs);
   return res.hints;
+}
+
+interface OsmNodeArm {
+  bearingDeg: number;
+  name?: string;
+}
+
+/** Braços (direções + nome da via) que saem de cada nó OSM. */
+function buildOsmNodeArms(
+  ways: OsmWayLite[],
+  nodesById: Map<number, { lat: number; lon: number }>
+): Map<number, OsmNodeArm[]> {
+  const armsByNode = new Map<number, OsmNodeArm[]>();
+  const pushArm = (nodeId: number, arm: OsmNodeArm) => {
+    const list = armsByNode.get(nodeId) || [];
+    list.push(arm);
+    armsByNode.set(nodeId, list);
+  };
+  for (const way of ways) {
+    for (let s = 0; s < way.nodes.length - 1; s += 1) {
+      const aId = way.nodes[s];
+      const bId = way.nodes[s + 1];
+      const a = nodesById.get(aId);
+      const b = nodesById.get(bId);
+      if (!a || !b) continue;
+      // Amostra a ~15 m do nó para o rumo do braço não sofrer com vértice curto.
+      const sampleFrom = (from: { lat: number; lon: number }, startIdx: number, dir: -1 | 1) =>
+        sampleWayPointAtDistanceM(way.nodes, startIdx, dir, from, nodesById, 15) || from;
+      const fromA = sampleFrom(a, s, 1);
+      const fromB = sampleFrom(b, s + 1, -1);
+      if (haversineMeters(a.lat, a.lon, fromA.lat, fromA.lon) > 3) {
+        pushArm(aId, { bearingDeg: computeLocalBearingDeg(a, fromA), name: way.name });
+      }
+      if (haversineMeters(b.lat, b.lon, fromB.lat, fromB.lon) > 3) {
+        pushArm(bId, { bearingDeg: computeLocalBearingDeg(b, fromB), name: way.name });
+      }
+    }
+  }
+  return armsByNode;
+}
+
+function classifyHintRoadNames(
+  hint: OsmIntersectionHint,
+  arms: OsmNodeArm[]
+): void {
+  const originCompass = (hint.inBearingDeg + 180) % 360;
+  let bestExit: { diff: number; name?: string } | null = null;
+  let bestEntry: { diff: number; name?: string } | null = null;
+  const crossing: string[] = [];
+  for (const arm of arms) {
+    const diffExit = Math.abs(normalizeSignedAngleDeg(arm.bearingDeg - hint.outBearingDeg));
+    const diffEntry = Math.abs(normalizeSignedAngleDeg(arm.bearingDeg - originCompass));
+    if (diffExit <= 32 && (!bestExit || diffExit < bestExit.diff)) {
+      bestExit = { diff: diffExit, name: arm.name };
+    }
+    if (diffEntry <= 32 && (!bestEntry || diffEntry < bestEntry.diff)) {
+      bestEntry = { diff: diffEntry, name: arm.name };
+    }
+    if (diffExit > 32 && diffEntry > 32 && arm.name && !crossing.includes(arm.name)) {
+      crossing.push(arm.name);
+    }
+  }
+  if (bestExit?.name) hint.exitRoadName = bestExit.name;
+  if (bestEntry?.name) hint.entryRoadName = bestEntry.name;
+  const crossingClean = crossing.filter(
+    (n) => n !== hint.exitRoadName && n !== hint.entryRoadName
+  );
+  if (crossingClean.length > 0) hint.crossingRoadNames = crossingClean;
+  const allNames = new Set([
+    ...hint.roadNames,
+    ...(hint.exitRoadName ? [hint.exitRoadName] : []),
+    ...(hint.entryRoadName ? [hint.entryRoadName] : []),
+    ...crossingClean,
+  ]);
+  hint.roadNames = Array.from(allNames);
+}
+
+/**
+ * Preenche exit/entry/crossingRoadNames de cada hint a partir dos braços do
+ * nó OSM mais próximo (≤ 25 m). É o que permite escrever "Em frente na Rua
+ * São Paulo · cruza Rua Bento Gonçalves" / "Dobrar à esquerda na ERS-211".
+ */
+export function enrichOsmHintRoadNames(
+  hints: OsmIntersectionHint[],
+  ways: OsmWayLite[],
+  nodesById: Map<number, { lat: number; lon: number }>
+): OsmIntersectionHint[] {
+  if (hints.length === 0 || ways.length === 0) return hints;
+  const armsByNode = buildOsmNodeArms(ways, nodesById);
+  for (const hint of hints) {
+    let bestNodeId: number | null = null;
+    let bestDist = 25;
+    for (const [nodeId, arms] of armsByNode) {
+      if (arms.length < 3) continue;
+      const coord = nodesById.get(nodeId);
+      if (!coord) continue;
+      const d = haversineMeters(hint.lat, hint.lon, coord.lat, coord.lon);
+      if (d < bestDist) {
+        bestDist = d;
+        bestNodeId = nodeId;
+      }
+    }
+    if (bestNodeId !== null) {
+      classifyHintRoadNames(hint, armsByNode.get(bestNodeId) || []);
+    }
+  }
+  return hints;
+}
+
+/**
+ * Detecção por nó compartilhado: todo nó OSM onde vias se encontram
+ * (cruzamento/entrada) a ≤ 25 m da rota vira referência — inclusive quando
+ * a rota segue EM FRENTE cruzando outra rua, caso que a detecção por
+ * segmento às vezes perdia. Função pura (testável sem rede).
+ */
+export function detectOsmNodeJunctionHints(
+  track: TrackGeoPoint[],
+  ways: OsmWayLite[],
+  nodesById: Map<number, { lat: number; lon: number }>
+): OsmIntersectionHint[] {
+  if (track.length < 2 || ways.length === 0) return [];
+  const cumM = buildCumulativeMeters(track);
+  const totalKm = (cumM[cumM.length - 1] ?? 0) / 1000;
+  const armsByNode = buildOsmNodeArms(ways, nodesById);
+  const hints: OsmIntersectionHint[] = [];
+
+  for (const [nodeId, arms] of armsByNode) {
+    if (arms.length < 3) continue;
+    const coord = nodesById.get(nodeId);
+    if (!coord) continue;
+    const closest = closestPointOnRouteWindow(track, cumM, coord.lat, coord.lon, 0, totalKm);
+    if (!closest || closest.distM > 25) continue;
+    const hitKm = closest.km;
+    if (hitKm <= 0.02 || hitKm >= totalKm - 0.02) continue;
+
+    const backPt = interpolateCoordinateAlongRouteKm(track, Math.max(0, hitKm - 0.015));
+    const fwdPt = interpolateCoordinateAlongRouteKm(track, Math.min(totalKm, hitKm + 0.015));
+    const curPt = interpolateCoordinateAlongRouteKm(track, hitKm);
+    if (!backPt || !fwdPt || !curPt) continue;
+    const inBearingDeg = computeLocalBearingDeg(backPt, curPt);
+    const outBearingDeg = computeLocalBearingDeg(curPt, fwdPt);
+    const originCompass = (inBearingDeg + 180) % 360;
+
+    // Precisa existir braço lateral real (entrada/cruzamento), não só a
+    // própria via da rota passando pelo nó.
+    const sideArms = arms.filter((arm) => {
+      const diffExit = Math.abs(normalizeSignedAngleDeg(arm.bearingDeg - outBearingDeg));
+      const diffOrigin = Math.abs(normalizeSignedAngleDeg(arm.bearingDeg - originCompass));
+      return diffExit > 18 && diffOrigin > 18;
+    });
+    if (sideArms.length === 0) continue;
+
+    const hint: OsmIntersectionHint = {
+      lat: Number(curPt.lat.toFixed(6)),
+      lon: Number(curPt.lon.toFixed(6)),
+      km: hitKm,
+      inBearingDeg,
+      outBearingDeg,
+      roadNames: [],
+      wayBearingsDeg: clusterBearingsDeg(arms.map((a) => a.bearingDeg), 18),
+    };
+    classifyHintRoadNames(hint, arms);
+    hints.push(hint);
+  }
+
+  hints.sort((a, b) => a.km - b.km);
+  return hints;
 }
 
 /**
@@ -2375,10 +2582,16 @@ function snapSecondaryBranchAngle(rawAngle: number): number {
   return Math.round(clamped / 5) * 5;
 }
 
+function roadPreposition(name: string): string {
+  return /^(caminho|acesso|contorno|anel|viaduto|trecho|ramal)\b/i.test(name.trim())
+    ? 'no'
+    : 'na';
+}
+
 function classifyTurnFromAngles(
   signedTurnDeg: number,
   branchAnglesDeg: number[],
-  roadName?: string
+  roadNames?: { exitRoadName?: string; crossingRoadName?: string }
 ): {
   icon: TulipaIconKind;
   exitAngleDeg: number;
@@ -2387,7 +2600,12 @@ function classifyTurnFromAngles(
 } {
   const clampedExit = Math.max(-150, Math.min(150, Math.round(signedTurnDeg)));
   const absTurn = Math.abs(clampedExit);
-  const roadSuffix = roadName ? ` (${roadName})` : '';
+  const exitRoadName = roadNames?.exitRoadName?.trim() || undefined;
+  const crossingRoadName =
+    roadNames?.crossingRoadName?.trim() && roadNames.crossingRoadName.trim() !== exitRoadName
+      ? roadNames.crossingRoadName.trim()
+      : undefined;
+  const crossingSuffix = crossingRoadName ? ` · cruza ${crossingRoadName}` : '';
 
   // Remove ramos cinzas que coincidam com a saída da seta preta ou com a origem (sul ±180°)
   const uniqueBranchAngles: number[] = [];
@@ -2409,35 +2627,35 @@ function classifyTurnFromAngles(
   if (absTurn < 20) {
     const hasLeft = branches.some((b) => b.angleDeg <= -30 && b.angleDeg >= -140);
     const hasRight = branches.some((b) => b.angleDeg >= 30 && b.angleDeg <= 140);
-    if (hasLeft && hasRight) {
+    const icon: TulipaIconKind =
+      hasLeft && hasRight
+        ? 'crossroads'
+        : hasRight
+          ? 'secondary_right'
+          : hasLeft
+            ? 'secondary_left'
+            : 'straight';
+    if (exitRoadName) {
       return {
-        icon: 'crossroads',
+        icon,
         exitAngleDeg: 0,
         branches,
-        notes: `Seguir em frente · Cruzamento${roadSuffix}`,
+        notes: `Em frente ${roadPreposition(exitRoadName)} ${exitRoadName}${crossingSuffix}`,
       };
     }
-    if (hasRight) {
-      return {
-        icon: 'secondary_right',
-        exitAngleDeg: 0,
-        branches,
-        notes: `Seguir em frente · Entrada à direita${roadSuffix}`,
-      };
-    }
-    if (hasLeft) {
-      return {
-        icon: 'secondary_left',
-        exitAngleDeg: 0,
-        branches,
-        notes: `Seguir em frente · Entrada à esquerda${roadSuffix}`,
-      };
-    }
+    const detail =
+      hasLeft && hasRight
+        ? 'Cruzamento'
+        : hasRight
+          ? 'Entrada à direita'
+          : hasLeft
+            ? 'Entrada à esquerda'
+            : 'Entroncamento';
     return {
-      icon: 'straight',
+      icon,
       exitAngleDeg: 0,
       branches,
-      notes: `Seguir em frente · Entroncamento${roadSuffix}`,
+      notes: `Em frente · ${detail}${crossingSuffix}`,
     };
   }
 
@@ -2501,7 +2719,9 @@ function classifyTurnFromAngles(
     icon,
     exitAngleDeg: clampedExit,
     branches,
-    notes: `${baseDesc}${roadSuffix}`,
+    notes: exitRoadName
+      ? `Dobrar à ${isRight ? 'direita' : 'esquerda'} ${roadPreposition(exitRoadName)} ${exitRoadName} (${absTurn}°)${crossingSuffix}`
+      : `${baseDesc}${crossingSuffix}`,
   };
 }
 
@@ -2769,8 +2989,14 @@ export function generateAutoReferencesFromRoute(
       })
       .map((wb) => normalizeSignedAngleDeg(wb - effectiveInBearing));
 
-    const roadName = ev.osmHint?.roadNames?.[0];
-    const classified = classifyTurnFromAngles(effectiveTurnDeg, secondaryRelAngles, roadName);
+    const exitRoadName = ev.osmHint?.exitRoadName;
+    const crossingRoadName =
+      ev.osmHint?.crossingRoadNames?.find((n) => n !== exitRoadName) ||
+      ev.osmHint?.roadNames?.find((n) => n !== exitRoadName && n !== ev.osmHint?.entryRoadName);
+    const classified = classifyTurnFromAngles(effectiveTurnDeg, secondaryRelAngles, {
+      exitRoadName,
+      crossingRoadName,
+    });
 
     // Regra absoluta: ZERO tulipas em curvas simples sem via lateral/cruzamento real
     if (classified.branches.length === 0) {

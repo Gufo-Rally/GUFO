@@ -3741,71 +3741,9 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         resetsOdometer: controlKind === 'ss_start',
       });
 
-      // Referências automáticas em TODO trecho (especial e deslocamento):
-      // toda entrada/cruzamento precisa de referência pra saber pra onde ir.
-      let refRows: RoadbookTulipa[] = [];
-      if (legTrack.length >= 2) {
-        const legKm = endKm - (track[legStartIdx]?.km ?? 0);
-        const osmRes = await fetchOsmRoadJunctionsAlongTrack(legTrack, 9000).catch(() => ({
-          hints: [],
-          osmAvailable: false,
-        }));
-        const gen = generateAutoReferencesFromRoute(legTrack, [], {
-          speedMode,
-          avgSpeedKmh: tAvg,
-          avgSpeedKmhB: tAvgB,
-          avgSpeedKmhC: tAvgC,
-          defaultStageName: DEFAULT_STAGE_FALLBACK,
-          odometerCalibrationFactor: odometerFactor,
-          osmIntersections: osmRes.hints,
-          osmAvailable: osmRes.osmAvailable,
-        });
-        const startKm = track[legStartIdx]?.km ?? 0;
-        refRows = gen.tulipas
-          .filter((t) => t.totalKm > 0.05 && t.totalKm < legKm - 0.05)
-          .map((t) =>
-            makeGuidedTulipa({
-              ...t,
-              totalKm: Number((startKm + t.totalKm).toFixed(3)),
-              routePointIndex:
-                typeof t.routePointIndex === 'number' ? legStartIdx + t.routePointIndex : undefined,
-              stageSectionId: sec.id,
-              stageBlockKind: legKind,
-              stageControlKind: 'none',
-              isPc: false,
-              isHiddenSecretPc: false,
-              resetsOdometer: false,
-            })
-          );
-        // Complemento por curvas fortes: entrada onde a rota dobra mas o OSM
-        // não detectou via lateral também ganha referência.
-        {
-          const bendRows = buildBendReferences(legTrack, {
-            minTurnDeg: 45,
-            minSpacingM: 60,
-            kmOffset: startKm - (legTrack[0]?.km ?? 0),
-            indexOffset: legStartIdx,
-          })
-            .filter((b) => !refRows.some((t) => Math.abs(t.totalKm - b.totalKm) < 0.03))
-            .map((b) =>
-            makeGuidedTulipa({
-              lat: b.lat,
-              lon: b.lon,
-              totalKm: b.totalKm,
-              routePointIndex: b.routePointIndex,
-              cap: b.cap,
-              tulipaIcon: b.icon,
-              notes: b.notes,
-              stageSectionId: sec.id,
-              stageBlockKind: legKind,
-              stageControlKind: 'none',
-            })
-          );
-          refRows = [...refRows, ...bendRows].sort((a, b) => a.totalKm - b.totalKm);
-        }
-      }
-
-      const rows = [...stageTulipas, ...refRows, controlRow].sort((a, b) => a.totalKm - b.totalKm);
+      // Só o risco azul + controle: tulipas/referências automáticas SÓ
+      // quando o organizador clicar em 🪄 Criar Referências (regra do Márlon).
+      const rows = [...stageTulipas, controlRow].sort((a, b) => a.totalKm - b.totalKm);
       const res = recalculateStageRoadbook(rows, sections, track);
       setStageSections(res.sections);
       setStageTrack(track);
@@ -3821,7 +3759,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       setSavedToast(
         step.kind === 'return_park'
           ? 'Roteiro fechado no Parque de Apoio ✓'
-          : `${secName} criado (${(endKm - (track[legStartIdx]?.km ?? 0)).toFixed(2)} km${refRows.length ? ` · ${refRows.length} referências` : ''}). ${next.title}.`
+          : `${secName} criado (${(endKm - (track[legStartIdx]?.km ?? 0)).toFixed(2)} km). ${next.title}.`
       );
       window.setTimeout(() => setSavedToast(''), 3800);
     } finally {

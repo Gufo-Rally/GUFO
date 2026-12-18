@@ -11,7 +11,7 @@ import type { StageTrackPoint } from './stageRoadbook';
 /**
  * Fluxo guiado do criador de velocidade (lógica do Márlon, 2026-12-18):
  * Parque de Apoio → Largada SS1 (deslocamento) → Chegada SS1 (especial,
- * roteiro + referências) → Largada SS2 (deslocamento) → Chegada SS2 → …
+ * só o risco azul; tulipas só no 🪄 Criar Referências) → Largada SS2 → …
  * → Voltar ao Parque de Apoio (deslocamento final).
  * Os blocos DESL/SS nascem automaticamente da sequência de controles.
  */
@@ -90,7 +90,7 @@ export function deriveGuidedNextStep(tulipas: RoadbookTulipa[]): GuidedNextStep 
       ssNumber: starts,
       legBlockKind: 'SS',
       title: `Toque onde fica a Chegada da SS${starts}`,
-      hint: `O trecho Largada→Chegada vira a especial SS${starts}: roteiro por estradas + referências automáticas.`,
+      hint: `O trecho Largada→Chegada vira a especial SS${starts}: só o risco azul. Tulipas depois, no 🪄 Criar Referências.`,
       canReturnToPark: false,
       finished: false,
     };

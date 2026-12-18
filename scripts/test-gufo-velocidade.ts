@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { countEventsByType, filterEventsByType, getEventType } from '../src/utils/eventType';
-import { generateAutoReferencesFromRoute } from '../src/utils/rallyEngine';
+import { detectOsmNodeJunctionHints, generateAutoReferencesFromRoute } from '../src/utils/rallyEngine';
 
 import {
   buildStageItinerary,
@@ -396,6 +396,49 @@ check('toda entrada/cruzamento urbano gera referência (grade Paulo Bento)', () 
   assert.equal(res.tulipas.length, 17);
   const bends = buildBendReferences(track as never, { minTurnDeg: 45, minSpacingM: 60 });
   assert.ok(bends.length >= 1 && Math.abs(bends[0].totalKm - 0.8) < 0.05);
+});
+
+check('nó OSM: em frente cruzando rua + dobrar com nome da via', () => {
+  // Grade tipo Paulo Bento: rota leste pela Rua São Paulo cruzando Rua Bento
+  // Gonçalves e Avenida Irmãs Consolata (segue em frente), depois dobra à
+  // esquerda (norte) na ERS-211.
+  const lat0 = -27.673, lon0 = -52.350;
+  const dLat = 100 / 111320, dLon = 100 / (111320 * Math.cos(lat0 * Math.PI / 180));
+  const nodes = new Map<number, { lat: number; lon: number }>();
+  const nodeId = (x: number, y: number) => (y + 2) * 100 + (x + 2);
+  for (let x = -1; x <= 4; x++) for (let y = -1; y <= 3; y++) {
+    nodes.set(nodeId(x, y), { lat: lat0 + y * dLat, lon: lon0 + x * dLon });
+  }
+  const ways = [
+    { id: 1, name: 'Rua São Paulo', nodes: [-1, 0, 1, 2, 3, 4].map((x) => nodeId(x, 0)) },
+    { id: 2, name: 'Rua Bento Gonçalves', nodes: [-1, 0, 1].map((y) => nodeId(1, y)) },
+    { id: 3, name: 'Avenida Irmãs Consolata', nodes: [-1, 0, 1].map((y) => nodeId(2, y)) },
+    { id: 4, name: 'ERS-211', nodes: [-1, 0, 1, 2, 3].map((y) => nodeId(3, y)) },
+  ];
+  const track = [
+    { lat: lat0, lon: lon0, km: 0 },
+    { lat: lat0, lon: lon0 + dLon, km: 0.1 },
+    { lat: lat0, lon: lon0 + 2 * dLon, km: 0.2 },
+    { lat: lat0, lon: lon0 + 3 * dLon, km: 0.3 },
+    { lat: lat0 + dLat, lon: lon0 + 3 * dLon, km: 0.4 },
+    { lat: lat0 + 2 * dLat, lon: lon0 + 3 * dLon, km: 0.5 },
+  ];
+  const hints = detectOsmNodeJunctionHints(track as never, ways, nodes);
+  assert.equal(hints.length, 3);
+  assert.equal(hints[0].exitRoadName, 'Rua São Paulo');
+  assert.deepEqual(hints[0].crossingRoadNames, ['Rua Bento Gonçalves']);
+  assert.equal(hints[1].exitRoadName, 'Rua São Paulo');
+  assert.deepEqual(hints[1].crossingRoadNames, ['Avenida Irmãs Consolata']);
+  assert.equal(hints[2].exitRoadName, 'ERS-211');
+  assert.equal(hints[2].entryRoadName, 'Rua São Paulo');
+
+  const res = generateAutoReferencesFromRoute(track as never, [], {
+    speedMode: 'single', avgSpeedKmh: 40, osmIntersections: hints, osmAvailable: true,
+  } as never);
+  const notes = res.tulipas.map((t) => t.notes);
+  assert.ok(notes.includes('Em frente na Rua São Paulo · cruza Rua Bento Gonçalves'), notes.join(' | '));
+  assert.ok(notes.includes('Em frente na Rua São Paulo · cruza Avenida Irmãs Consolata'), notes.join(' | '));
+  assert.ok(notes.some((n) => n?.startsWith('Dobrar à esquerda na ERS-211')), notes.join(' | '));
 });
 
 console.log(`\n${passed} testes passaram.`);
