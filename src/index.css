@@ -870,3 +870,24 @@ body.pitstop-map-fullscreen footer {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Arrastar a linha da rota no criador: faixa de pegada larga e invisível */
+.gufo-route-hit-line {
+  cursor: grab;
+  pointer-events: stroke;
+}
+.gufo-route-hit-line:active {
+  cursor: grabbing;
+}
+.leaflet-tooltip.gufo-route-drag-tooltip {
+  background: rgba(9, 10, 13, 0.92);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  font-size: 11px;
+  font-weight: 800;
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+}
+.leaflet-tooltip.gufo-route-drag-tooltip::before {
+  display: none;
+}

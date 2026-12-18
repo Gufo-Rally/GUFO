@@ -2165,83 +2165,63 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       ? stageAnchorIndicesRef.current
       : officialAnchorIndicesRef.current;
 
-    const attachRouteLineInteractions = (line: L.Polyline) => {
-      line.on('click', (ev: L.LeafletMouseEvent) => {
-        if (ev.originalEvent) {
-          L.DomEvent.stopPropagation(ev.originalEvent);
-        }
-        if (Date.now() - lineMouseDownHandledRef.current < 450) return;
+    // Arrastar a LINHA da rota para outra estrada (mouse e toque), nos dois
+    // modos do criador. Antes, com referências criadas o mapa abria em
+    // "Colocar Tulipas" e arrastar a linha só abria o menu/movia o mapa;
+    // e a linha visível (5-6 px) era difícil de pegar. Agora uma faixa
+    // invisível larga captura o gesto: clique curto mantém o comportamento
+    // de sempre (menu de tulipa/controle ou inserir âncora no Traçar) e
+    // arrastar cria um ponto de passagem onde soltou, recalculando o trecho
+    // entre as âncoras vizinhas pela estrada (OSRM, com fallback em linha
+    // reta dentro de rerouteFromAnchors/fetchOsrmRoadRoute).
+    const attachRouteLineInteractions = (line: L.Polyline, latLngs: [number, number][]) => {
+      const baseWeight = typeof line.options.weight === 'number' ? line.options.weight : 5;
+      const baseOpacity = typeof line.options.opacity === 'number' ? line.options.opacity : 0.94;
 
-        const lat = Number(ev.latlng.lat.toFixed(6));
-        const lon = Number(ev.latlng.lng.toFixed(6));
-
-        if (surveyStageMode === 'place_refs' && !gpsRunning) {
-          openPlaceRefMenuAtRef.current?.(lat, lon, null);
-          return;
-        }
-
-        if (surveyStageMode === 'trace_route' && !gpsRunning) {
-          const segIdx = findBestInsertionSegmentIndex(polyPoints, lat, lon);
-          const legIdx = resolveAnchorLegIndex(segIdx, baseAnchors, baseTrack, cachedAnchorIndices);
-          const inheritPt = baseTrack[segIdx];
-          const newAnchor: RouteAnchorPoint = {
-            id: makeAnchorId(),
-            lat,
-            lon,
-            stageSectionId: inheritPt?.stageSectionId || activeStageSection?.id,
-            stageBlockKind: inheritPt?.stageBlockKind || activeStageSection?.blockKind || 'DESL',
-          };
-          const nextAnchors = [
-            ...baseAnchors.slice(0, legIdx + 1),
-            newAnchor,
-            ...baseAnchors.slice(legIdx + 1),
-          ];
-          rerouteFromAnchors(nextAnchors, {
-            pushUndo: true,
-            toastMsg: 'Âncora inserida · Rota recalculada pela via!',
-          });
-        }
+      const hitLine = L.polyline(latLngs, {
+        color: '#000000',
+        weight: 28,
+        opacity: 0,
+        lineCap: 'round',
+        lineJoin: 'round',
+        className: 'gufo-route-hit-line',
+      }).addTo(overlay);
+      hitLine.bindTooltip('Arraste a linha para mudar a rota de estrada', {
+        sticky: true,
+        direction: 'top',
+        opacity: 0.92,
+        className: 'gufo-route-drag-tooltip',
       });
 
-      line.on('mousedown', (ev: L.LeafletMouseEvent) => {
-        lineMouseDownHandledRef.current = Date.now();
-        if (ev.originalEvent) {
-          L.DomEvent.stopPropagation(ev.originalEvent);
-          L.DomEvent.preventDefault(ev.originalEvent);
-        }
+      const highlight = (on: boolean) => {
+        line.setStyle({
+          weight: on ? baseWeight + 3 : baseWeight,
+          opacity: on ? 1 : baseOpacity,
+        });
+      };
+      hitLine.on('mouseover', () => highlight(true));
+      hitLine.on('mouseout', () => highlight(false));
 
-        if (surveyStageMode === 'place_refs' && !gpsRunning) {
-          const lat = Number(ev.latlng.lat.toFixed(6));
-          const lon = Number(ev.latlng.lng.toFixed(6));
-          openPlaceRefMenuAtRef.current?.(lat, lon, null);
-          return;
-        }
+      const el = hitLine.getElement() as SVGElement | undefined;
+      if (!el) return;
+      el.style.cursor = 'grab';
+      el.style.touchAction = 'none';
 
+      el.addEventListener('pointerdown', (downEv: PointerEvent) => {
+        if (gpsRunning) return;
+        if (downEv.pointerType === 'mouse' && downEv.button !== 0) return;
         const map = mapRef.current;
-        const segIdx = findBestInsertionSegmentIndex(polyPoints, ev.latlng.lat, ev.latlng.lng);
+        if (!map) return;
+
+        downEv.preventDefault();
+        downEv.stopPropagation();
+
+        const startX = downEv.clientX;
+        const startY = downEv.clientY;
+        const startLatLng = map.mouseEventToLatLng(downEv as unknown as MouseEvent);
+        const segIdx = findBestInsertionSegmentIndex(polyPoints, startLatLng.lat, startLatLng.lng);
         const legIdx = resolveAnchorLegIndex(segIdx, baseAnchors, baseTrack, cachedAnchorIndices);
         const inheritPt = baseTrack[segIdx];
-
-        if (!map) {
-          const fixedLat = Number(ev.latlng.lat.toFixed(6));
-          const fixedLon = Number(ev.latlng.lng.toFixed(6));
-          const newAnchor: RouteAnchorPoint = {
-            id: makeAnchorId(),
-            lat: fixedLat,
-            lon: fixedLon,
-            stageSectionId: inheritPt?.stageSectionId || activeStageSection?.id,
-            stageBlockKind: inheritPt?.stageBlockKind || activeStageSection?.blockKind || 'DESL',
-          };
-          const nextAnchors = [
-            ...baseAnchors.slice(0, legIdx + 1),
-            newAnchor,
-            ...baseAnchors.slice(legIdx + 1),
-          ];
-          rerouteFromAnchors(nextAnchors, { pushUndo: true });
-          return;
-        }
-
-        map.dragging.disable();
         const prevAnchor = baseAnchors[legIdx];
         const nextAnchor = baseAnchors[legIdx + 1];
         const startPt: [number, number] = prevAnchor
@@ -2249,52 +2229,88 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           : polyPoints[segIdx];
         const endPt: [number, number] = nextAnchor
           ? [nextAnchor.lat, nextAnchor.lon]
-          : polyPoints[segIdx + 1];
-        const previewLine = L.polyline(
-          [startPt, [ev.latlng.lat, ev.latlng.lng], endPt],
-          {
+          : polyPoints[Math.min(segIdx + 1, polyPoints.length - 1)];
+
+        let dragging = false;
+        let lastLatLng = startLatLng;
+        let previewLine: L.Polyline | null = null;
+        let previewDot: L.Marker | null = null;
+
+        map.dragging.disable();
+        try {
+          el.setPointerCapture(downEv.pointerId);
+        } catch {
+          // captura é só um reforço; os listeners na janela cobrem o gesto
+        }
+
+        const beginDrag = () => {
+          dragging = true;
+          hitLine.closeTooltip();
+          setRoutePointMenu(null);
+          el.style.cursor = 'grabbing';
+          highlight(true);
+          previewLine = L.polyline([startPt, [lastLatLng.lat, lastLatLng.lng], endPt], {
             color: '#FBBF24',
             weight: 4,
             dashArray: '6 4',
             opacity: 0.95,
+            interactive: false,
+          }).addTo(overlay);
+          previewDot = L.marker([lastLatLng.lat, lastLatLng.lng], {
+            interactive: false,
+            zIndexOffset: 650,
+            icon: L.divIcon({
+              html: '<div style="width:15px;height:15px;border-radius:9999px;background:#FFFFFF;border:3px solid #0284C7;box-shadow:0 2px 6px rgba(0,0,0,0.75);"></div>',
+              className: '',
+              iconSize: [15, 15],
+              iconAnchor: [7, 7],
+            }),
+          }).addTo(overlay);
+        };
+
+        const onMove = (moveEv: PointerEvent) => {
+          if (moveEv.pointerId !== downEv.pointerId) return;
+          lastLatLng = map.mouseEventToLatLng(moveEv as unknown as MouseEvent);
+          if (!dragging) {
+            if (Math.hypot(moveEv.clientX - startX, moveEv.clientY - startY) < 7) return;
+            beginDrag();
           }
-        ).addTo(overlay);
-        const previewDot = L.marker([ev.latlng.lat, ev.latlng.lng], {
-          interactive: false,
-          zIndexOffset: 650,
-          icon: L.divIcon({
-            html: '<div style="width:15px;height:15px;border-radius:9999px;background:#FFFFFF;border:3px solid #0284C7;box-shadow:0 2px 6px rgba(0,0,0,0.75);"></div>',
-            className: '',
-            iconSize: [15, 15],
-            iconAnchor: [7, 7],
-          }),
-        }).addTo(overlay);
-
-        let lastLatLng = ev.latlng;
-
-        const onMove = (moveEv: L.LeafletMouseEvent) => {
-          lastLatLng = moveEv.latlng;
-          previewLine.setLatLngs([startPt, [lastLatLng.lat, lastLatLng.lng], endPt]);
-          previewDot.setLatLng(lastLatLng);
+          moveEv.preventDefault();
+          previewLine?.setLatLngs([startPt, [lastLatLng.lat, lastLatLng.lng], endPt]);
+          previewDot?.setLatLng(lastLatLng);
         };
 
         const cleanup = () => {
-          map.off('mousemove', onMove);
-          map.off('mouseup', onUp);
-          window.removeEventListener('mouseup', onWinUp);
+          window.removeEventListener('pointermove', onMove, true);
+          window.removeEventListener('pointerup', onUp, true);
+          window.removeEventListener('pointercancel', onCancel, true);
           map.dragging.enable();
-          if (overlay.hasLayer(previewLine)) overlay.removeLayer(previewLine);
-          if (overlay.hasLayer(previewDot)) overlay.removeLayer(previewDot);
+          hitLine.closeTooltip();
+          el.style.cursor = 'grab';
+          highlight(false);
+          if (previewLine && overlay.hasLayer(previewLine)) overlay.removeLayer(previewLine);
+          if (previewDot && overlay.hasLayer(previewDot)) overlay.removeLayer(previewDot);
         };
 
-        const commitPoint = () => {
-          cleanup();
-          const fixedLat = Number(lastLatLng.lat.toFixed(6));
-          const fixedLon = Number(lastLatLng.lng.toFixed(6));
+        // O clique que o navegador dispara depois do pointerup não pode
+        // cair no handler de clique do mapa (senão insere âncora no fim da
+        // rota / reabre menu por cima do arrasto).
+        const suppressNextClick = () => {
+          const suppress = (clickEv: MouseEvent) => {
+            clickEv.preventDefault();
+            clickEv.stopPropagation();
+          };
+          window.addEventListener('click', suppress, { capture: true, once: true });
+          window.setTimeout(() => {
+            window.removeEventListener('click', suppress, true);
+          }, 400);
+        };
+
+        const insertAnchorAt = (lat: number, lon: number, toastMsg: string) => {
           const newAnchor: RouteAnchorPoint = {
             id: makeAnchorId(),
-            lat: fixedLat,
-            lon: fixedLon,
+            lat: Number(lat.toFixed(6)),
+            lon: Number(lon.toFixed(6)),
             stageSectionId: inheritPt?.stageSectionId || activeStageSection?.id,
             stageBlockKind: inheritPt?.stageBlockKind || activeStageSection?.blockKind || 'DESL',
           };
@@ -2303,18 +2319,40 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
             newAnchor,
             ...baseAnchors.slice(legIdx + 1),
           ];
-          rerouteFromAnchors(nextAnchors, {
-            pushUndo: true,
-            toastMsg: 'Rota desviada pela nova âncora!',
-          });
+          rerouteFromAnchors(nextAnchors, { pushUndo: true, toastMsg });
         };
 
-        const onUp = () => commitPoint();
-        const onWinUp = () => commitPoint();
+        const onUp = (upEv: PointerEvent) => {
+          if (upEv.pointerId !== downEv.pointerId) return;
+          upEv.preventDefault();
+          upEv.stopPropagation();
+          const wasDragging = dragging;
+          cleanup();
+          suppressNextClick();
+          lineMouseDownHandledRef.current = Date.now();
+          if (wasDragging) {
+            insertAnchorAt(lastLatLng.lat, lastLatLng.lng, 'Rota desviada para a nova estrada!');
+          } else if (surveyStageMode === 'place_refs') {
+            // Clique curto: comportamento de sempre (menu tulipa/controle,
+            // inclusive posicionar controle armado).
+            openPlaceRefMenuAtRef.current?.(
+              Number(startLatLng.lat.toFixed(6)),
+              Number(startLatLng.lng.toFixed(6)),
+              null
+            );
+          } else {
+            insertAnchorAt(startLatLng.lat, startLatLng.lng, 'Âncora inserida · Rota recalculada pela via!');
+          }
+        };
 
-        map.on('mousemove', onMove);
-        map.on('mouseup', onUp);
-        window.addEventListener('mouseup', onWinUp, { once: true });
+        const onCancel = (cancelEv: PointerEvent) => {
+          if (cancelEv.pointerId !== downEv.pointerId) return;
+          cleanup();
+        };
+
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', onUp, true);
+        window.addEventListener('pointercancel', onCancel, true);
       });
     };
 
@@ -2338,8 +2376,9 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                 color: colorHex,
                 weight: curKind === 'SS' ? 6 : 5,
                 opacity: 0.94,
+                interactive: false,
               }).addTo(overlay);
-              attachRouteLineInteractions(line);
+              attachRouteLineInteractions(line, segLatLngs);
             }
             segStart = i - 1;
             if (nextKind) curKind = nextKind;
@@ -2350,8 +2389,9 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           color: '#38BDF8',
           weight: 5,
           opacity: 0.92,
+          interactive: false,
         }).addTo(overlay);
-        attachRouteLineInteractions(routeLine);
+        attachRouteLineInteractions(routeLine, polyPoints);
       }
 
       // Renderiza EXCLUSIVAMENTE os anchorPoints reais (+ 1 ponto médio por perna >= 45m), nunca os vértices densos do OSRM
@@ -4965,7 +5005,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                     ) : (
                       <div className="text-[10px] font-semibold text-[var(--text-secondary)] flex items-center gap-2 min-w-0">
                         <span className="truncate">
-                          Toque na rota para inserir {isVelocidadeMode ? 'Tulipa/Controle FIA' : 'Tulipa/PC'}, ou numa referência para editar.
+                          Toque na rota para inserir {isVelocidadeMode ? 'Tulipa/Controle FIA' : 'Tulipa/PC'} · arraste a linha para mudar de estrada.
                         </span>
                         {tappedRouteAnchor && (
                           <span className="shrink-0 font-mono font-black text-amber-300 tabular-nums">
