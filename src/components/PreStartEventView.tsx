@@ -497,6 +497,19 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  onClick={() => onCacheEventOffline(selectedEvent.id)}
+                  title={isCached ? 'Evento disponível offline' : 'Baixar evento para usar offline'}
+                  className={`min-h-[44px] px-2.5 rounded-xl border text-[11px] font-extrabold flex items-center gap-1 whitespace-nowrap ${
+                    isCached
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                      : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-[var(--text-primary)]'
+                  }`}
+                >
+                  {isCached ? <CheckCircle2 className="w-3.5 h-3.5" /> : <HardDriveDownload className="w-3.5 h-3.5" />}
+                  <span className="hidden sm:inline">{isCached ? 'Offline pronto ✓' : 'Baixar offline'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={onStartFreePractice}
                   className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-[11px] font-bold text-[var(--text-primary)] flex items-center gap-1.5 whitespace-nowrap"
                   title="Navegar com planilha solta ou simulação"
@@ -540,307 +553,155 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
 
           <div className="flex-1 flex flex-col min-h-0">
           <div className="flex-1 overflow-y-auto p-3 sm:p-4">
-            <div className="mx-auto w-full max-w-5xl grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
-              {/* Coluna 1: Evento + Médias */}
-              <div className="space-y-3">
-            {/* Cartão do Evento + Disponível Offline */}
-            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <h2 className="text-base font-black text-[var(--text-primary)] leading-tight">
-                    {selectedEvent.name}
-                  </h2>
-                  <div className="flex flex-wrap items-center gap-3 mt-1.5 text-xs text-[var(--text-secondary)]">
-                    <span className="flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5 text-amber-400" />
-                      {selectedEvent.date}
-                    </span>
-                    {selectedEvent.location && (
-                      <span className="flex items-center gap-1">
-                        <MapPin className="w-3.5 h-3.5 text-rose-400" />
-                        {selectedEvent.location}
+            <div className="mx-auto w-full max-w-3xl">
+              {/* Card único da prova/dupla */}
+              <div className="rounded-3xl bg-[var(--bg-card)] border border-[var(--border-color)] overflow-hidden">
+                {identifiedTeam && identifiedStatus === 'pending' ? (
+                  <div className="p-4 space-y-3 bg-amber-500/10">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 text-sm font-black text-amber-300">
+                        <Clock className="w-5 h-5" /> Inscrição enviada — aguardando confirmação
                       </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[11px] font-black uppercase">
+                        {identifiedRole === 'pilot' ? 'Piloto' : 'Navegador'} · Pendente
+                      </span>
+                    </div>
+                    <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                      Assim que a organização confirmar, o botão <strong>Iniciar Rally</strong> e o
+                      horário oficial são liberados automaticamente.
+                    </p>
+                    <div className="text-sm font-extrabold text-[var(--text-primary)]">
+                      {identifiedTeam.pilotName} / {identifiedTeam.navigatorName}
+                      <span className="block text-xs font-bold text-[var(--text-secondary)] mt-0.5">
+                        {identifiedTeam.category}
+                        {identifiedTeam.carNumber ? ` · #${identifiedTeam.carNumber} (solicitado)` : ' · Nº a definir'}
+                        {identifiedTeam.vehicle ? ` · ${identifiedTeam.vehicle}` : ''}
+                      </span>
+                    </div>
+                  </div>
+                ) : identifiedTeam && identifiedStatus === 'rejected' ? (
+                  <div className="p-4 space-y-2.5 bg-rose-500/10">
+                    <span className="flex items-center gap-2 text-sm font-black text-rose-300">
+                      <AlertTriangle className="w-5 h-5" /> Inscrição não confirmada pela organização
+                    </span>
+                    <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                      A inscrição de <strong>{identifiedTeam.pilotName} / {identifiedTeam.navigatorName}</strong>{' '}
+                      ({identifiedTeam.category}) não foi aprovada. Fale com a direção de prova ou
+                      inscreva-se em outro evento.
+                    </p>
+                    {onSubmitSelfRegistration && (
+                      <button
+                        type="button"
+                        onClick={() => openSelfRegistrationModal()}
+                        className="min-h-[42px] px-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] text-xs font-extrabold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                      >
+                        <UserPlus className="w-3.5 h-3.5 text-emerald-400" /> Nova Inscrição
+                      </button>
                     )}
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onCacheEventOffline(selectedEvent.id)}
-                  className={`shrink-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold flex items-center gap-1 ${
-                    isCached
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
-                      : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-[var(--text-primary)]'
-                  }`}
-                >
-                  {isCached ? (
-                    <>
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Disponível offline ✓
-                    </>
-                  ) : (
-                    <>
-                      <HardDriveDownload className="w-3.5 h-3.5" />
-                      Baixar offline
-                    </>
-                  )}
-                </button>
-              </div>
-              <div className="text-[11px] text-[var(--text-secondary)] pt-1 border-t border-[var(--border-color)] flex flex-wrap gap-3 tabular-nums">
-                <span>
-                  Planilha: <strong className="text-[var(--text-primary)]">{selectedEvent.roadbook?.tulipas.length || 0}</strong> refs ({selectedEvent.roadbook?.totalKm?.toFixed(2) || '0.00'} km)
-                </span>
-                <span>
-                  PCs oficiais: <strong className="text-[var(--text-primary)]">{selectedEvent.pcs.length}</strong>
-                </span>
-                <span>
-                  Duplas confirmadas: <strong className="text-[var(--text-primary)]">{confirmedTeamsCount}</strong>
-                  {pendingTeamsCount > 0 ? ` (+${pendingTeamsCount} pendente)` : ''}
-                </span>
-              </div>
-            </div>
-
-            {(hasAbcSpeeds || identifiedTeam) && (
-              <div className="px-3 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-7 h-7 rounded-lg bg-amber-400/15 border border-amber-400/35 flex items-center justify-center shrink-0">
-                    <Gauge className="w-3.5 h-3.5 text-amber-400" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-black uppercase tracking-wider text-[var(--text-secondary)] leading-tight">
-                      Média Oficial da Prova
+                ) : identifiedTeam ? (
+                  <>
+                    {/* Faixa da dupla confirmada */}
+                    <div className="px-4 py-3 bg-emerald-500/15 border-b border-emerald-500/35 flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 text-sm font-black text-emerald-400">
+                        <ShieldCheck className="w-5 h-5" />
+                        Carro #{identifiedTeam.carNumber} · {identifiedTeam.category}
+                        {(hasAbcSpeeds || identifiedTeam) && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-black text-amber-300">
+                            · Média {effectiveTier} <Lock className="w-3 h-3" /> travada
+                          </span>
+                        )}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-400 text-zinc-950 text-[10px] font-black uppercase">
+                        {identifiedRole === 'pilot' ? 'Piloto · Espelho' : 'Navegador · Principal'}
+                      </span>
                     </div>
-                    <div className="text-xs font-extrabold text-[var(--text-primary)] truncate leading-tight">
-                      {(identifiedTeam?.category || 'Graduado').toUpperCase()} · Média {effectiveTier}
-                    </div>
-                  </div>
-                </div>
-                <span
-                  aria-label={`Média ${effectiveTier} travada pelo organizador`}
-                  className="px-2 py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[10px] font-bold text-amber-300 flex items-center gap-1 select-none shrink-0"
-                >
-                  <Lock className="w-3 h-3" />
-                  <span>Travada</span>
-                </span>
-              </div>
-            )}
-              </div>
-
-              {/* Coluna 2: Inscrição da Dupla + Datalogger */}
-              <div className="space-y-3">
-
-            {/* Card de Status da Dupla (Confirmada | Pendente | Recusada | Não Localizada) */}
-            {identifiedTeam && identifiedStatus === 'pending' ? (
-              <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-400/50 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Clock className="w-5 h-5 text-amber-400 shrink-0" />
-                    <span className="text-sm font-black text-amber-300 leading-tight">
-                      Inscrição Enviada — Aguardando Confirmação da Organização
-                    </span>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[11px] font-black uppercase shrink-0">
-                    {identifiedRole === 'pilot' ? 'Piloto · Pendente' : 'Navegador · Pendente'}
-                  </span>
-                </div>
-
-                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  Seus dados já estão na fila do Diretor de Prova. Assim que a organização confirmar sua
-                  inscrição, o botão <strong>Iniciar Rally</strong> e o horário oficial serão liberados automaticamente.
-                </p>
-
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
-                      Piloto(a)
-                    </div>
-                    <div className="font-extrabold text-[var(--text-primary)] mt-0.5 truncate">
-                      {identifiedTeam.pilotName}
-                    </div>
-                    <div className="text-[10px] text-[var(--text-secondary)] truncate">
-                      {identifiedTeam.pilotEmail}
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
-                      Navegador(a)
-                    </div>
-                    <div className="font-extrabold text-[var(--text-primary)] mt-0.5 truncate">
-                      {identifiedTeam.navigatorName}
-                    </div>
-                    <div className="text-[10px] text-[var(--text-secondary)] truncate">
-                      {identifiedTeam.navigatorEmail}
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
-                      Categoria · Nº
-                    </div>
-                    <div className="font-extrabold text-amber-300 mt-0.5 tabular-nums">
-                      {identifiedTeam.category} ·{' '}
-                      {identifiedTeam.carNumber ? `#${identifiedTeam.carNumber} (solicitado)` : 'Nº a definir'}
-                    </div>
-                    {identifiedTeam.vehicle && (
-                      <div className="text-[10px] text-[var(--text-secondary)] truncate mt-0.5">
-                        {identifiedTeam.vehicle}
+                    <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">Piloto</div>
+                        <div className="text-base font-black text-[var(--text-primary)] truncate">{identifiedTeam.pilotName}</div>
+                        <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)] mt-2">Navegador</div>
+                        <div className="text-base font-black text-[var(--text-primary)] truncate">{identifiedTeam.navigatorName}</div>
                       </div>
-                    )}
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
-                      Largada Oficial
-                    </div>
-                    <div className="font-mono font-bold text-amber-300 mt-0.5">
-                      Aguardando aprovação
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : identifiedTeam && identifiedStatus === 'rejected' ? (
-              <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/45 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
-                    <span className="text-sm font-black text-rose-300">
-                      Inscrição Não Confirmada pela Organização
-                    </span>
-                  </div>
-                </div>
-                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  A inscrição de <strong>{identifiedTeam.pilotName} / {identifiedTeam.navigatorName}</strong> ({identifiedTeam.category}) não foi aprovada para esta prova. Entre em contato com a direção de prova ou inscreva-se em outro evento.
-                </p>
-                {onSubmitSelfRegistration && (
-                  <button
-                    type="button"
-                    onClick={() => openSelfRegistrationModal()}
-                    className="min-h-[42px] px-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] text-xs font-extrabold text-[var(--text-primary)] inline-flex items-center gap-1.5"
-                  >
-                    <UserPlus className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Nova Inscrição</span>
-                  </button>
-                )}
-              </div>
-            ) : identifiedTeam ? (
-              <div className="p-3 rounded-2xl bg-emerald-500/12 border border-emerald-500/40 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span className="text-xs sm:text-sm font-black text-emerald-400 truncate">
-                      Inscrição confirmada!
-                    </span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-md bg-amber-400 text-zinc-950 text-[10px] font-black uppercase shrink-0">
-                    {identifiedRole === 'pilot' ? 'Piloto · Espelho' : 'Navegador · Principal'}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
-                      Piloto(a)
-                    </div>
-                    <div className="font-extrabold text-[var(--text-primary)] truncate">
-                      {identifiedTeam.pilotName}
-                    </div>
-                  </div>
-                  <div className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
-                      Navegador(a)
-                    </div>
-                    <div className="font-extrabold text-[var(--text-primary)] truncate">
-                      {identifiedTeam.navigatorName}
-                    </div>
-                  </div>
-                  <div className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
-                      Categoria · Nº
-                    </div>
-                    <div className="font-extrabold text-amber-300 tabular-nums truncate">
-                      {identifiedTeam.category} · #{identifiedTeam.carNumber}
-                    </div>
-                    {identifiedTeam.vehicle && (
-                      <div className="text-[10px] text-[var(--text-secondary)] truncate">
-                        {identifiedTeam.vehicle}
+                      <div>
+                        <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">Veículo</div>
+                        <div className="text-sm font-extrabold text-[var(--text-primary)] truncate">
+                          {identifiedTeam.vehicle || '—'}
+                        </div>
+                        <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)] mt-2">Largada oficial</div>
+                        <div className="text-2xl font-mono font-black text-amber-300 tabular-nums leading-tight">
+                          {identifiedTeam.startTime}
+                        </div>
                       </div>
-                    )}
-                  </div>
-                  <div className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
-                      Largada Oficial
                     </div>
-                    <div className="font-mono font-black text-[var(--text-primary)] tabular-nums">
-                      {identifiedTeam.startTime}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-amber-400/40 space-y-3">
-                <div className="flex items-center gap-2 text-amber-300 text-sm font-black">
-                  <UserCheck className="w-4 h-4" />
-                  Dupla não localizada para este e-mail
-                </div>
-                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  Informe o e-mail de Piloto ou Navegador cadastrado acima, faça sua{' '}
-                  <strong>auto-inscrição</strong> no evento ou use <strong>Treino Livre</strong>.
-                </p>
-                {onSubmitSelfRegistration && (
-                  <button
-                    type="button"
-                    onClick={() => openSelfRegistrationModal(selectedEvent.id)}
-                    className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black uppercase text-white flex items-center justify-center gap-2"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    <span>Inscrever-se em um Evento</span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Card expansível Datalogger */}
-            <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setDataloggerExpanded((v) => !v)}
-                className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--bg-elevated)]"
-              >
-                <div>
-                  <div className="text-xs font-black uppercase tracking-wider text-[var(--text-primary)]">
-                    Datalogger
-                  </div>
-                  <div className="text-[11px] font-mono text-[var(--text-secondary)] mt-0.5">
-                    Sincronizado: {syncStats.synced} / {syncStats.total}
-                    {syncStats.pending > 0 ? ` (${syncStats.pending} pendente)` : ''}
-                  </div>
-                </div>
-                {dataloggerExpanded ? (
-                  <ChevronUp className="w-4 h-4 text-[var(--text-secondary)]" />
+                  </>
                 ) : (
-                  <ChevronDown className="w-4 h-4 text-[var(--text-secondary)]" />
+                  <div className="p-4 space-y-3">
+                    <div className="flex items-center gap-2 text-amber-300 text-sm font-black">
+                      <UserCheck className="w-4 h-4" /> Dupla não localizada para este e-mail
+                    </div>
+                    <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                      Informe o e-mail de Piloto ou Navegador cadastrado, faça sua{' '}
+                      <strong>auto-inscrição</strong> no evento ou use <strong>Treino Livre</strong>.
+                    </p>
+                    {onSubmitSelfRegistration && (
+                      <button
+                        type="button"
+                        onClick={() => openSelfRegistrationModal(selectedEvent.id)}
+                        className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black uppercase text-white flex items-center justify-center gap-2"
+                      >
+                        <UserPlus className="w-4 h-4" /> Inscrever-se em um Evento
+                      </button>
+                    )}
+                  </div>
                 )}
-              </button>
-              {dataloggerExpanded && (
-                <div className="px-4 pb-3 pt-1 border-t border-[var(--border-color)] space-y-2.5 text-xs">
-                  <p className="text-[var(--text-secondary)] leading-relaxed">
-                    Durante a prova o sistema grava continuamente sua trilha GNSS em
-                    resolução de 0.01s offline. Ao finalizar, o datalogger cruza cada PC
-                    com precisão sub-tick e sincroniza com a apuração.
-                  </p>
+
+                {/* Linha resumo + datalogger */}
+                <div className="px-4 py-2.5 border-t border-[var(--border-color)] flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                  <span>
+                    <strong className="text-[var(--text-primary)]">{selectedEvent.roadbook?.tulipas.length || 0}</strong> refs
+                    {' · '}
+                    <strong className="text-[var(--text-primary)]">{selectedEvent.roadbook?.totalKm?.toFixed(2) || '0.00'} km</strong>
+                  </span>
+                  <span>
+                    <strong className="text-[var(--text-primary)]">{selectedEvent.pcs.length}</strong> PCs
+                  </span>
+                  <span>
+                    <strong className="text-[var(--text-primary)]">{confirmedTeamsCount}</strong> duplas
+                    {pendingTeamsCount > 0 ? ` (+${pendingTeamsCount} pendente)` : ''}
+                  </span>
                   <button
                     type="button"
-                    disabled={syncingNow}
-                    onClick={handleSync}
-                    className="min-h-[40px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5"
+                    onClick={() => setDataloggerExpanded((v) => !v)}
+                    className="ml-auto inline-flex items-center gap-1 font-bold text-[var(--text-primary)]"
+                    title="Datalogger: trilha GNSS gravada offline e sincronizada com a apuração"
                   >
-                    {syncingNow ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <CloudUpload className="w-3.5 h-3.5 text-sky-400" />
-                    )}
-                    Sincronizar pendentes agora
+                    Datalogger {syncStats.synced}/{syncStats.total}
+                    {syncStats.pending > 0 ? ` (${syncStats.pending} pendente)` : ''}
+                    {dataloggerExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                   </button>
                 </div>
-              )}
-            </div>
+                {dataloggerExpanded && (
+                  <div className="px-4 pb-3 pt-1 border-t border-[var(--border-color)] space-y-2.5 text-xs">
+                    <p className="text-[var(--text-secondary)] leading-relaxed">
+                      Durante a prova o sistema grava continuamente sua trilha GNSS offline. Ao
+                      finalizar, o datalogger cruza cada PC e sincroniza com a apuração.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={syncingNow}
+                      onClick={handleSync}
+                      className="min-h-[40px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5"
+                    >
+                      {syncingNow ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CloudUpload className="w-3.5 h-3.5 text-sky-400" />
+                      )}
+                      Sincronizar pendentes agora
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -893,7 +754,7 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
                   className="flex-1 min-h-[52px] rounded-2xl bg-[#E10600] hover:bg-[#FF1A14] text-white font-black text-base uppercase tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-[#E10600]/25"
                 >
                   <Play className="w-5 h-5 fill-current" />
-                  Iniciar Rally
+                  ▶ Iniciar Rally
                 </button>
               )}
             </div>

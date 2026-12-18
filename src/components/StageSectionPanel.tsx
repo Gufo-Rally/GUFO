@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Plus, Settings2, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Copy, LayoutTemplate, Plus, Settings2, Trash2 } from 'lucide-react';
 import type { StageBlockKind, StageControlKind, StageSectionHeader } from '../types/rally';
 import {
   getStageBlockColorHex,
@@ -15,15 +15,19 @@ interface StageSectionPanelProps {
   onUpdateSection: (id: string, patch: Partial<StageSectionHeader>) => void;
   onDeleteSection: (id: string) => void;
   onQuickInsertControl: (controlKind: StageControlKind) => void;
+  onApplyStandardTemplate?: () => void;
+  onDuplicateSection?: (id: string) => void;
+  /** Média calculada do bloco ativo (distância total do trecho / tempo permitido). */
+  activeSectionAverageKmh?: number | null;
   validationIssues: StageValidationIssue[];
   totalEtapaKm: number;
 }
 
-const BLOCK_PRESETS: Array<{ kind: StageBlockKind; short: string; badgeClass: string }> = [
-  { kind: 'DESL', short: '+ DESL', badgeClass: 'bg-blue-600/20 border-blue-500/50 text-blue-300 hover:bg-blue-600/30' },
-  { kind: 'SS', short: '+ SS / PE', badgeClass: 'bg-red-600/20 border-red-500/50 text-rose-300 hover:bg-red-600/30' },
-  { kind: 'REAGR', short: '+ REAGR / APOIO', badgeClass: 'bg-yellow-500/20 border-yellow-500/50 text-yellow-300 hover:bg-yellow-500/30' },
-  { kind: 'ZVC', short: '+ ZVC', badgeClass: 'bg-orange-500/20 border-orange-500/50 text-orange-300 hover:bg-orange-500/30' },
+const BLOCK_PRESETS: Array<{ kind: StageBlockKind; short: string; badgeClass: string; help: string }> = [
+  { kind: 'DESL', help: 'Deslocamento (enlace): trecho de ligação entre controles, sem cronometrar. Tem tempo permitido e média calculada.', short: '+ DESL', badgeClass: 'bg-blue-600/20 border-blue-500/50 text-blue-300 hover:bg-blue-600/30' },
+  { kind: 'SS', help: 'SS/PE: prova especial cronometrada, do controle de largada até a chegada lançada e o STOP.', short: '+ SS / PE', badgeClass: 'bg-red-600/20 border-red-500/50 text-rose-300 hover:bg-red-600/30' },
+  { kind: 'REAGR', help: 'Reagrupamento/Apoio: parada para reagrupar os carros e/ou assistência da equipe.', short: '+ REAGR / APOIO', badgeClass: 'bg-yellow-500/20 border-yellow-500/50 text-yellow-300 hover:bg-yellow-500/30' },
+  { kind: 'ZVC', help: 'ZVC: Zona de Velocidade Controlada, trecho com limite máximo de velocidade (ex.: área urbana).', short: '+ ZVC', badgeClass: 'bg-orange-500/20 border-orange-500/50 text-orange-300 hover:bg-orange-500/30' },
 ];
 
 export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
@@ -34,6 +38,9 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
   onUpdateSection,
   onDeleteSection,
   onQuickInsertControl,
+  onApplyStandardTemplate,
+  onDuplicateSection,
+  activeSectionAverageKmh,
   validationIssues,
   totalEtapaKm,
 }) => {
@@ -53,6 +60,7 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
                 key={sec.id}
                 type="button"
                 onClick={() => onSelectSection(sec.id)}
+                title={`Selecionar o bloco ${sec.name} para traçar e inserir controles nele`}
                 className={`px-2 py-1 rounded-lg text-[10px] font-black uppercase border flex items-center gap-1.5 transition whitespace-nowrap ${
                   active
                     ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-amber-400 shadow-sm'
@@ -75,11 +83,24 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {onApplyStandardTemplate && (
+            <button
+              type="button"
+              onClick={onApplyStandardTemplate}
+              title="Acrescenta ao final: Parque de Apoio, Deslocamento, SS, Reagrupamento/Apoio e Parque Fechado (não apaga nada)"
+              className="min-h-[28px] px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border transition whitespace-nowrap bg-emerald-600/20 border-emerald-500/50 text-emerald-300 hover:bg-emerald-600/30 flex items-center gap-1"
+            >
+              <LayoutTemplate className="w-3 h-3" />
+              Modelo de Seção
+            </button>
+          )}
           {BLOCK_PRESETS.map((preset) => (
             <button
               key={preset.kind}
               type="button"
               onClick={() => onAddSection(preset.kind)}
+              title={preset.help}
+              aria-label={preset.help}
               className={`min-h-[28px] px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border transition whitespace-nowrap ${preset.badgeClass}`}
             >
               {preset.short}
@@ -110,6 +131,9 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
                     activeSection.sectionLabel,
                     activeSection.firstCarIdealTime ? `1º Carro ${activeSection.firstCarIdealTime}` : '',
                     activeSection.timeAllowedStr ? `T. Allowed ${activeSection.timeAllowedStr}` : '',
+                    typeof activeSectionAverageKmh === 'number'
+                      ? `Média ${activeSectionAverageKmh.toFixed(2)} km/h`
+                      : '',
                     `${activeSection.blockKind === 'SS' ? 'Especial' : 'Trecho'} ${(activeSection.stageDistanceKm ?? 0).toFixed(3)}km`,
                     `Etapa ${totalEtapaKm.toFixed(3)}km`,
                   ]
@@ -123,12 +147,24 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setEditingHeaderOpen((v) => !v)}
+                title="Editar nome, dia/seção, hora do 1º carro, tempo ideal e tempo permitido deste bloco"
                 className="min-h-[28px] px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[10px] font-bold text-[var(--text-primary)] flex items-center gap-1 whitespace-nowrap"
               >
                 <Settings2 className="w-3 h-3 text-amber-400" />
                 <span>Cabeçalho</span>
                 {editingHeaderOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
               </button>
+              {onDuplicateSection && (
+                <button
+                  type="button"
+                  onClick={() => onDuplicateSection(activeSection.id)}
+                  className="min-h-[28px] px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[10px] font-bold text-[var(--text-primary)] flex items-center gap-1 whitespace-nowrap"
+                  title="Duplicar este bloco/SS logo depois, deslocando os km seguintes"
+                >
+                  <Copy className="w-3 h-3 text-sky-400" />
+                  Duplicar Bloco
+                </button>
+              )}
               {sections.length > 1 && (
                 <button
                   type="button"
@@ -264,6 +300,14 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
                   </strong>
                 </span>
                 <span>
+                  Média do Trecho:{' '}
+                  <strong className="text-[var(--text-primary)]">
+                    {typeof activeSectionAverageKmh === 'number'
+                      ? `${activeSectionAverageKmh.toFixed(2)} km/h`
+                      : '--'}
+                  </strong>
+                </span>
+                <span>
                   Dist. Etapa:{' '}
                   <strong className="text-[var(--text-primary)]">
                     {totalEtapaKm.toFixed(3)} km
@@ -281,19 +325,24 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  { kind: 'ch', label: 'CH', cls: 'bg-sky-500/15 border-sky-500/45 text-sky-300' },
-                  { kind: 'ss_start', label: 'Largada SS', cls: 'bg-red-600/20 border-red-500/50 text-rose-300' },
-                  { kind: 'flying_finish', label: 'Cheg. Lançada', cls: 'bg-yellow-500/20 border-yellow-500/50 text-yellow-300' },
-                  { kind: 'stop', label: 'STOP', cls: 'bg-rose-600/20 border-rose-500/50 text-rose-300' },
-                  { kind: 'zvc_start', label: 'Início ZVC', cls: 'bg-orange-500/20 border-orange-500/50 text-orange-300' },
-                  { kind: 'zvc_end', label: 'Fim ZVC', cls: 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300' },
-                  { kind: 'service_park', label: 'Apoio / Reagr.', cls: 'bg-amber-500/15 border-amber-500/45 text-amber-300' },
-                ] as Array<{ kind: StageControlKind; label: string; cls: string }>
+                  { kind: 'ch', help: 'CH = Controle Horário: onde a dupla apresenta o cartão na hora ideal. Atraso ou adianto gera penalidade. Toque no mapa para posicionar.', label: 'CH', cls: 'bg-sky-500/15 border-sky-500/45 text-sky-300' },
+                  { kind: 'ss_start', help: 'Largada SS: início da prova especial cronometrada. Toque no mapa para posicionar.', label: 'Largada SS', cls: 'bg-red-600/20 border-red-500/50 text-rose-300' },
+                  { kind: 'flying_finish', help: 'Chegada Lançada: fim da cronometragem da especial, sem parar o carro. Depois dela vem o STOP. Toque no mapa para posicionar.', label: 'Cheg. Lançada', cls: 'bg-yellow-500/20 border-yellow-500/50 text-yellow-300' },
+                  { kind: 'stop', help: 'STOP: parada logo após a chegada lançada para entregar o tempo/cartão. Toque no mapa para posicionar.', label: 'STOP', cls: 'bg-rose-600/20 border-rose-500/50 text-rose-300' },
+                  { kind: 'zvc_start', help: 'Início ZVC: começa a Zona de Velocidade Controlada, com limite máximo de velocidade. Toque no mapa para posicionar.', label: 'Início ZVC', cls: 'bg-orange-500/20 border-orange-500/50 text-orange-300' },
+                  { kind: 'zvc_end', help: 'Fim ZVC: termina a Zona de Velocidade Controlada. Toque no mapa para posicionar.', label: 'Fim ZVC', cls: 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300' },
+                  { kind: 'service_park', help: 'Apoio/Reagrupamento: ponto de assistência ou reagrupamento dos carros. Toque no mapa para posicionar.', label: 'Apoio / Reagr.', cls: 'bg-amber-500/15 border-amber-500/45 text-amber-300' },
+                  { kind: 'ambulance', help: 'Ambulância: ponto de resgate posicionado após a largada da especial. Toque no mapa para posicionar.', label: 'Ambulância', cls: 'bg-blue-600/20 border-blue-500/50 text-blue-200' },
+                  { kind: 'chicane', help: 'Chicane: redutor de velocidade, normalmente antes do STOP ou de um controle. Toque no mapa para posicionar.', label: 'Chicane', cls: 'bg-yellow-400/20 border-yellow-400/60 text-yellow-200' },
+                  { kind: 'parc_ferme', help: 'Parque Fechado: onde os carros ficam guardados sem assistência, no fim do dia/prova. Toque no mapa para posicionar.', label: 'Parque Fechado', cls: 'bg-zinc-700/40 border-zinc-500/60 text-zinc-100' },
+                ] as Array<{ kind: StageControlKind; label: string; cls: string; help: string }>
               ).map((btn) => (
                 <button
                   key={btn.kind}
                   type="button"
                   onClick={() => onQuickInsertControl(btn.kind)}
+                  title={btn.help}
+                  aria-label={btn.help}
                   className={`min-h-[28px] px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border flex items-center gap-1 whitespace-nowrap shrink-0 transition hover:brightness-110 ${btn.cls}`}
                 >
                   <Plus className="w-3 h-3 shrink-0" />

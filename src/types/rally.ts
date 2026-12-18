@@ -21,7 +21,10 @@ export type StageControlKind =
   | 'zvc_start'
   | 'zvc_end'
   | 'regroup'
-  | 'service_park';
+  | 'service_park'
+  | 'ambulance'
+  | 'chicane'
+  | 'parc_ferme';
 
 export interface StageSectionHeader {
   id: string;
@@ -313,7 +316,10 @@ export type TulipaIconKind =
   | 'fia_flying_finish'
   | 'fia_stop'
   | 'fia_service_park'
-  | 'fia_zvc';
+  | 'fia_zvc'
+  | 'fia_ambulance'
+  | 'fia_chicane'
+  | 'fia_parc_ferme';
 
 export type TulipaStampIconId =
   // Categoria B — Construções e Marcos da Estrada
@@ -440,6 +446,8 @@ export interface TeamRegistration {
   carNumber: string;
   category: RallyCategory;
   vehicle?: string;
+  /** Cidade da dupla (resultados de velocidade, formato Scorpus). */
+  city?: string;
   pilotName: string;
   pilotEmail: string;
   navigatorName: string;
@@ -447,6 +455,33 @@ export interface TeamRegistration {
   startTime: string; // HH:MM:SS
   roomPin?: string;
   registrationStatus?: TeamRegistrationStatus;
+}
+
+/** Velocidade: NC = não completou, NL = não largou. */
+export type StageResultStatus = 'NC' | 'NL';
+
+export interface StageSsResult {
+  /** Tempo da SS em segundos (com centésimos). */
+  timeSec?: number;
+  status?: StageResultStatus;
+}
+
+export interface StageTeamResult {
+  teamId: string;
+  /** Um item por SS, na ordem SS1..SSn. */
+  ss: StageSsResult[];
+  /** Penalização total em segundos (soma no tempo). */
+  penaltySec?: number;
+  /** Bônus total em segundos (subtrai do tempo). */
+  bonusSec?: number;
+  /** Status geral forçado pelo admin (senão derivado das SS). */
+  status?: StageResultStatus;
+}
+
+export interface StageResultsData {
+  /** Nº de SS quando não há blocos SS no evento (editável pelo admin). */
+  ssCount?: number;
+  entries: Record<string, StageTeamResult>;
 }
 
 export interface RallyEventStage {
@@ -494,6 +529,12 @@ export interface RallyEvent {
   }>;
   stageAnchors?: RouteAnchorPoint[];
   stageSections?: StageSectionHeader[];
+  /** Velocidade: atraso máximo permitido por CH (min). Opcional/legado. */
+  stageMaxLatenessMin?: number;
+  /** Velocidade: autonomia de combustível informada (km). Opcional/legado. */
+  stageFuelRangeKm?: number;
+  /** Velocidade: tempos lançados manualmente pelo admin (Tempos & Resultados). */
+  stageResults?: StageResultsData;
   pcs: EventCheckPoint[];
   teams: TeamRegistration[];
   createdAtIso: string;

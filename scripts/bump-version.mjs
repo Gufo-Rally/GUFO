@@ -29,6 +29,8 @@ if (level === 'major') {
 }
 
 const nextVersion = `${major}.${minor}.${patch}`;
+// Patch sempre com 2 dígitos na exibição: v3.0.01, v3.0.02, ...
+const displayVersion = `${major}.${minor}.${String(patch).padStart(2, '0')}`;
 pkg.version = nextVersion;
 fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
 
@@ -43,7 +45,7 @@ if (fs.existsSync(versionTsPath)) {
 
 fs.writeFileSync(
   versionTsPath,
-  `export const APP_VERSION = 'v${nextVersion}';\nexport const APP_VERSION_CODE = ${nextCode};\n`,
+  `export const APP_VERSION = 'v${displayVersion}';\nexport const APP_VERSION_CODE = ${nextCode};\n`,
   'utf8'
 );
 
@@ -51,8 +53,8 @@ if (fs.existsSync(gradlePath)) {
   let gradle = fs.readFileSync(gradlePath, 'utf8');
   gradle = gradle
     .replace(/versionCode\s+\d+/, `versionCode ${nextCode}`)
-    .replace(/versionName\s+"[^"]+"/, `versionName "${nextVersion}"`);
+    .replace(/versionName\s+"[^"]+"/, `versionName "${displayVersion}"`);
   fs.writeFileSync(gradlePath, gradle, 'utf8');
 }
 
-console.log(`Updated PitStop-Sports to v${nextVersion} (versionCode ${nextCode})`);
+console.log(`Updated PitStop-Sports to v${displayVersion} (versionCode ${nextCode})`);

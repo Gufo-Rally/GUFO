@@ -42,6 +42,7 @@ import type {
   RallyCategory,
   RallyEvent,
   RallyEventStage,
+  RoadbookCreatorMode,
   SpeedTier,
   TeamRegistration,
 } from '../types/rally';
@@ -51,6 +52,8 @@ import {
   exportPitstopEventPackage,
   exportResultsOfficialPdf,
   exportRoadbookOfficialPdf,
+  exportStageItineraryPdf,
+  exportStageResultsPdf,
   exportStartListOfficialPdf,
   generateSequentialStartTimes,
   parseUniversalRaceFile,
@@ -71,6 +74,21 @@ import {
   RALLY_CATEGORIES,
 } from '../utils/rallyEventsStorage';
 import { PostRaceResultsView } from './PostRaceResultsView';
+import { StageResultsAdmin } from './StageResultsAdmin';
+import { resolveVelocityCategories, VELOCITY_CATEGORIES } from '../utils/stageResults';
+import {
+  countEventsByType,
+  filterEventsByType,
+  getEventRoadbookTotalKm,
+  getEventRoadbookTulipas,
+  getEventType,
+  getEventTypeFullLabel,
+  getEventTypeLabel,
+  getEventTypeShortBadge,
+  isVelocityEvent,
+} from '../utils/eventType';
+import { createDefaultStageSections } from '../utils/stageRoadbook';
+import { buildStageItineraryFromEvent } from '../utils/stageItinerary';
 
 interface RegularityAdminPanelProps {
   events: RallyEvent[];
@@ -181,6 +199,15 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
     );
   }, [events, isSuperAdmin, normalizedCreatorEmail]);
 
+  // Admin limpo: abre SEMPRE só com Regularidade/Velocidade; opções após
+  // escolher. initialEventId só pré-seleciona o evento dentro do tipo.
+  const [adminType, setAdminType] = useState<RoadbookCreatorMode | null>(null);
+  const eventTypeCounts = useMemo(() => countEventsByType(visibleEvents), [visibleEvents]);
+  const filteredEvents = useMemo(
+    () => (adminType ? filterEventsByType(visibleEvents, adminType) : []),
+    [visibleEvents, adminType]
+  );
+
   const [activeSection, setActiveSection] = useState<AdminSection>('events');
   const [selectedEventId, setSelectedEventId] = useState<string>(
     () => initialEventId || visibleEvents[0]?.id || ''
@@ -193,19 +220,21 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   }, [isSuperAdmin, activeSection]);
 
   useEffect(() => {
-    if (visibleEvents.length === 0) {
+    if (filteredEvents.length === 0) {
       if (selectedEventId !== '') setSelectedEventId('');
       return;
     }
-    if (!visibleEvents.some((e) => e.id === selectedEventId)) {
-      setSelectedEventId(visibleEvents[0].id);
+    if (!filteredEvents.some((e) => e.id === selectedEventId)) {
+      setSelectedEventId(filteredEvents[0].id);
     }
-  }, [visibleEvents, selectedEventId]);
+  }, [filteredEvents, selectedEventId]);
 
   const selectedEvent = useMemo(
-    () => visibleEvents.find((e) => e.id === selectedEventId) || visibleEvents[0] || null,
-    [visibleEvents, selectedEventId]
+    () => filteredEvents.find((e) => e.id === selectedEventId) || filteredEvents[0] || null,
+    [filteredEvents, selectedEventId]
   );
+  const selectedEventType = getEventType(selectedEvent);
+  const selectedIsVelocity = isVelocityEvent(selectedEvent);
 
   // Modal + Novo Evento / Editar Info
   const [showEventModal, setShowEventModal] = useState(false);
@@ -213,6 +242,8 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   const [evtName, setEvtName] = useState('');
   const [evtDate, setEvtDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [evtLocation, setEvtLocation] = useState('');
+  const [evtType, setEvtType] = useState<RoadbookCreatorMode | null>(null);
+  const [evtStep, setEvtStep] = useState<1 | 2>(1);
   const [savingEvt, setSavingEvt] = useState(false);
   const [importingEvtFile, setImportingEvtFile] = useState(false);
   const [importEvtError, setImportEvtError] = useState<string | null>(null);
@@ -246,6 +277,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   const [carNumber, setCarNumber] = useState('');
   const [category, setCategory] = useState<RallyCategory>('Graduado');
   const [vehicle, setVehicle] = useState('');
+  const [teamCity, setTeamCity] = useState('');
   const [pilotName, setPilotName] = useState('');
   const [pilotEmail, setPilotEmail] = useState('');
   const [navigatorName, setNavigatorName] = useState('');
@@ -289,6 +321,8 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
 
   const openNewEventModal = () => {
     setEditingEventId(null);
+    setEvtType(null);
+    setEvtStep(1);
     setEvtName('');
     setEvtDate(new Date().toISOString().slice(0, 10));
     setEvtLocation('');
@@ -300,6 +334,8 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
 
   const openEditEventModal = (evt: RallyEvent) => {
     setEditingEventId(evt.id);
+    setEvtType(getEventType(evt));
+    setEvtStep(2);
     setEvtName(evt.name);
     setEvtDate(evt.date);
     setEvtLocation(evt.location || '');
@@ -390,6 +426,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
     e.preventDefault();
     const cleanName = evtName.trim();
     if (!cleanName) return;
+    if (!editingEventId && !evtType) return;
     setSavingEvt(true);
     try {
       const nowIso = new Date().toISOString();
@@ -398,6 +435,8 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
         if (target) {
           await onSaveEvent({
             ...target,
+            // Tipo travado na criação: edição nunca troca Regularidade/Velocidade.
+            creatorMode: getEventType(target),
             name: cleanName,
             date: evtDate || target.date,
             location: evtLocation.trim(),
@@ -407,7 +446,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
         }
       } else {
         const newId = `evt_${Date.now()}`;
-        const imp = importedEvtPayload;
+        const imp = evtType === 'velocidade' ? null : importedEvtPayload;
         const baseRoadbook: ParsedRoadbook = imp?.roadbook
           ? {
               ...imp.roadbook,
@@ -424,27 +463,65 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
               countN: 0,
               totalKm: 0,
             };
+        const emptyStageRoadbook: ParsedRoadbook = {
+          id: `rb_stage_${newId}`,
+          eventName: cleanName,
+          fileName: `${cleanName.toLowerCase().replace(/\s+/g, '_')}_stage.nbp`,
+          sourceFormat: 'STAGE_FIA',
+          speedMode: 'single',
+          tulipas: [],
+          countV: 0,
+          countD: 0,
+          countN: 0,
+          totalKm: 0,
+        };
         const newEvent: RallyEvent = {
           id: newId,
+          creatorMode: evtType || 'regularidade',
           name: cleanName,
           date: evtDate || new Date().toISOString().slice(0, 10),
           location: evtLocation.trim(),
           createdByEmail: normalizeEmail(creatorEmail) || 'admin@pitstopsports.com',
           acceptingRegistrations: true,
-          defaultSpeedMode: imp?.defaultSpeedMode || 'abc',
-          categorySpeedTiers: imp?.categorySpeedTiers || { ...DEFAULT_CATEGORY_SPEED_TIERS },
-          categoryOrder: imp?.categoryOrder || [...RALLY_CATEGORIES],
+          defaultSpeedMode:
+            evtType === 'velocidade' ? 'single' : imp?.defaultSpeedMode || 'abc',
+          // Velocidade: categorias Rally 2..SSV, SEM médias A/B/C.
+          categorySpeedTiers:
+            evtType === 'velocidade'
+              ? {}
+              : imp?.categorySpeedTiers || { ...DEFAULT_CATEGORY_SPEED_TIERS },
+          categoryOrder:
+            evtType === 'velocidade'
+              ? [...VELOCITY_CATEGORIES]
+              : imp?.categoryOrder || [...RALLY_CATEGORIES],
           stages: imp?.stages || [{ id: 'st_1', name: 'Prova 1', dayLabel: 'Dia 1' }],
           pcs: imp?.pcs || [],
           teams: (imp?.teams || []).map((t) => ({ ...t, eventId: newId })),
           officialTrack: imp?.officialTrack || [],
           roadbook: baseRoadbook,
+          ...(evtType === 'velocidade'
+            ? {
+                stageRoadbook: emptyStageRoadbook,
+                stageSections: createDefaultStageSections(),
+                stageTrack: [],
+                stageAnchors: [],
+                stageMaxLatenessMin: 15,
+              }
+            : {}),
           createdAtIso: nowIso,
           updatedAtIso: nowIso,
         };
         await onSaveEvent(newEvent);
+        setAdminType(evtType || 'regularidade');
+        setActiveSection('events');
         setSelectedEventId(newId);
-        showToast(imp ? 'Novo evento criado com traçado importado.' : 'Novo evento criado.');
+        showToast(
+          imp
+            ? 'Novo evento criado com traçado importado.'
+            : evtType === 'velocidade'
+              ? 'Novo rally de velocidade criado. Abra Levantar no Mapa para montar os blocos.'
+              : 'Novo evento criado.'
+        );
       }
       setShowEventModal(false);
     } finally {
@@ -471,7 +548,10 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   };
 
   const categoryOrder = useMemo(
-    () => resolveEventCategoryOrder(selectedEvent),
+    () =>
+      selectedEvent && isVelocityEvent(selectedEvent)
+        ? resolveVelocityCategories(selectedEvent)
+        : resolveEventCategoryOrder(selectedEvent),
     [selectedEvent]
   );
 
@@ -530,10 +610,10 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
       return;
     }
     const nextOrder = [...categoryOrder, clean];
-    const nextTiers: Partial<Record<RallyCategory, SpeedTier>> = {
-      ...(selectedEvent.categorySpeedTiers || {}),
-      [clean]: newCatTier,
-    };
+    const velocity = isVelocityEvent(selectedEvent);
+    const nextTiers: Partial<Record<RallyCategory, SpeedTier>> = velocity
+      ? { ...(selectedEvent.categorySpeedTiers || {}) }
+      : { ...(selectedEvent.categorySpeedTiers || {}), [clean]: newCatTier };
     await onSaveEvent({
       ...selectedEvent,
       categoryOrder: nextOrder,
@@ -541,7 +621,11 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
       updatedAtIso: new Date().toISOString(),
     });
     setNewCatNameInput('');
-    showToast(`Categoria "${clean}" adicionada (Média ${newCatTier}).`);
+    showToast(
+      velocity
+        ? `Categoria "${clean}" adicionada.`
+        : `Categoria "${clean}" adicionada (Média ${newCatTier}).`
+    );
   };
 
   const handleDeleteCategory = async (cat: string) => {
@@ -613,6 +697,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
     setCarNumber('');
     setCategory(categoryOrder[0] || 'Graduado');
     setVehicle('');
+    setTeamCity('');
     setPilotName('');
     setPilotEmail('');
     setNavigatorName('');
@@ -633,6 +718,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
     setCarNumber(suggestedCar);
     setCategory(team.category);
     setVehicle(team.vehicle || '');
+    setTeamCity(team.city || '');
     setPilotName(team.pilotName);
     setPilotEmail(team.pilotEmail);
     setNavigatorName(team.navigatorName);
@@ -654,6 +740,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
         carNumber: cleanCar,
         category,
         vehicle: vehicle.trim() || undefined,
+        city: teamCity.trim() || undefined,
         pilotName: pilotName.trim() || `Piloto #${cleanCar}`,
         pilotEmail: normalizeEmail(pilotEmail),
         navigatorName: navigatorName.trim() || `Navegador #${cleanCar}`,
@@ -792,20 +879,26 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   };
 
   const runOfficialExport = async (
-    kind: 'roadbook' | 'startlist' | 'entrants' | 'results' | 'pitstop',
+    kind: 'roadbook' | 'itinerary' | 'startlist' | 'entrants' | 'results' | 'stage_results' | 'pitstop',
     targetEvent: RallyEvent
   ) => {
     setExportingKind(`${targetEvent.id}_${kind}`);
     try {
       if (kind === 'roadbook') {
-        await exportRoadbookOfficialPdf(targetEvent);
+        await exportRoadbookOfficialPdf(targetEvent, { creatorMode: getEventType(targetEvent) });
         showToast('PDF Livro de Bordo gerado!');
+      } else if (kind === 'itinerary') {
+        await exportStageItineraryPdf(targetEvent);
+        showToast('PDF Itinerário gerado!');
       } else if (kind === 'startlist') {
         await exportStartListOfficialPdf(targetEvent);
         showToast('PDF Ordem de Largada gerado!');
       } else if (kind === 'entrants') {
         await exportEntrantsListOfficialPdf(targetEvent);
         showToast('PDF Lista de Inscritos gerado!');
+      } else if (kind === 'stage_results') {
+        await exportStageResultsPdf(targetEvent);
+        showToast('PDF Resultados de Velocidade gerado!');
       } else if (kind === 'results') {
         await exportResultsOfficialPdf(targetEvent, dataloggers);
         showToast('PDF Classificação gerado!');
@@ -946,6 +1039,24 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
       .join(' · ');
   }, [categoryOrder, selectedEvent]);
 
+  const selectedItinerary = useMemo(
+    () => (selectedEvent && selectedIsVelocity ? buildStageItineraryFromEvent(selectedEvent) : null),
+    [selectedEvent, selectedIsVelocity]
+  );
+
+  const handleSaveStageItineraryParams = async (patch: {
+    stageMaxLatenessMin?: number;
+    stageFuelRangeKm?: number;
+  }) => {
+    if (!selectedEvent || !selectedIsVelocity) return;
+    await onSaveEvent({
+      ...selectedEvent,
+      ...patch,
+      updatedAtIso: new Date().toISOString(),
+    });
+    showToast('Parâmetros do itinerário salvos.');
+  };
+
   const sidebarItems: Array<{
     id: AdminSection;
     label: string;
@@ -955,14 +1066,14 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   }> = [
     {
       id: 'events',
-      label: '1. Roteiro & PDF',
-      shortLabel: 'Roteiro',
+      label: selectedIsVelocity ? '1. Itinerário & Livro de Bordo' : '1. Roteiro & PDF',
+      shortLabel: selectedIsVelocity ? 'Itinerário' : 'Roteiro',
       icon: Flag,
-      badge: selectedEvent?.roadbook?.tulipas.length || 0,
+      badge: getEventRoadbookTulipas(selectedEvent).length,
     },
     {
       id: 'teams',
-      label: '2. Duplas (Inscrições)',
+      label: selectedIsVelocity ? '2. Duplas & Categorias' : '2. Duplas (Inscrições)',
       shortLabel: 'Duplas',
       icon: Users,
       badge:
@@ -978,14 +1089,16 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
     },
     {
       id: 'results',
-      label: '4. Apuração & Resultados',
-      shortLabel: 'Apuração',
+      label: selectedIsVelocity ? '4. Tempos & Resultados' : '4. Apuração & Resultados',
+      shortLabel: selectedIsVelocity ? 'Tempos' : 'Apuração',
       icon: Trophy,
-      badge: eventDataloggerCount,
+      badge: selectedIsVelocity
+        ? Object.keys(selectedEvent?.stageResults?.entries || {}).length
+        : eventDataloggerCount,
     },
     {
       id: 'documents',
-      label: '5. Documentos & PDFs',
+      label: selectedIsVelocity ? '5. Documentos & PDFs · Velocidade' : '5. Documentos & PDFs',
       shortLabel: 'Docs/PDF',
       icon: Printer,
     },
@@ -1010,11 +1123,12 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={onBack}
+              onClick={() => (adminType ? setAdminType(null) : onBack())}
+              title={adminType ? 'Voltar para Regularidade / Velocidade' : 'Voltar'}
               className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-xs font-extrabold text-[var(--text-primary)] flex items-center gap-1 whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>Voltar</span>
+              <span>{adminType ? 'Tipos' : 'Voltar'}</span>
             </button>
             <img
               src={`${import.meta.env.BASE_URL}assets/aistudio/image_64fc9a1d_47558f03.jpg`}
@@ -1024,7 +1138,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-amber-300 truncate">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>Direção de Prova · Regularidade</span>
+                <span>Direção de Prova{adminType ? ` · ${getEventTypeLabel(adminType)}` : ''}</span>
               </div>
               <div className="text-[10px] text-[var(--text-secondary)] truncate">
                 {isSuperAdmin ? 'Super Administrador · Gestão Oficial CBA' : 'Organizador · Gestão de Etapa'}
@@ -1051,20 +1165,78 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
         </div>
       </div>
 
+      {!adminType ? (
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 flex items-center justify-center">
+          <div className="w-full max-w-3xl space-y-4">
+            <div className="text-center space-y-1">
+              <h2 className="text-lg sm:text-xl font-black uppercase text-[var(--text-primary)]">
+                Qual rally você vai organizar?
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Escolha o tipo para ver os eventos e o fluxo dele.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => { setAdminType('regularidade'); setActiveSection('events'); }}
+                className="min-h-[170px] p-5 rounded-3xl border border-amber-400/50 bg-amber-400/10 hover:bg-amber-400/20 text-left transition space-y-2"
+              >
+                <Flag className="w-8 h-8 text-amber-300" />
+                <span className="block text-xl font-black uppercase text-amber-300">Regularidade</span>
+                <span className="block text-xs font-bold text-[var(--text-secondary)] leading-relaxed">
+                  TSD Brasil · médias A/B/C, PCs, planilha e apuração por pontos.
+                </span>
+                <span className="block text-[11px] font-mono font-black text-[var(--text-primary)]">
+                  {eventTypeCounts.regularidade} {eventTypeCounts.regularidade === 1 ? 'evento' : 'eventos'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setAdminType('velocidade'); setActiveSection('events'); }}
+                className="min-h-[170px] p-5 rounded-3xl border border-red-500/50 bg-red-600/10 hover:bg-red-600/20 text-left transition space-y-2"
+              >
+                <Gauge className="w-8 h-8 text-rose-300" />
+                <span className="block text-xl font-black uppercase text-rose-300">Velocidade</span>
+                <span className="block text-xs font-bold text-[var(--text-secondary)] leading-relaxed">
+                  Stage &amp; Road CBA/FIA · SS/PE, CH, STOP, itinerário, categorias Rally 2 a SSV e
+                  tempos por SS.
+                </span>
+                <span className="block text-[11px] font-mono font-black text-[var(--text-primary)]">
+                  {eventTypeCounts.velocidade} {eventTypeCounts.velocidade === 1 ? 'evento' : 'eventos'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+      <>
       {/* Seletor Único de Evento Ativo no Topo */}
       {selectedEvent && (
         <div className="shrink-0 bg-[var(--bg-card)] border-b border-[var(--border-color)] px-3 py-2">
           <div className="mx-auto w-full max-w-6xl flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setAdminType(null)}
+                title="Trocar entre Regularidade e Velocidade"
+                className={`min-h-[40px] px-3 rounded-xl border text-[10px] font-black uppercase whitespace-nowrap ${
+                  selectedIsVelocity
+                    ? 'bg-[#DC2626] text-white border-red-400'
+                    : 'bg-amber-400 text-zinc-950 border-amber-300'
+                }`}
+              >
+                {getEventTypeLabel(adminType)} · trocar
+              </button>
               <select
                 value={selectedEvent.id}
                 onChange={(e) => setSelectedEventId(e.target.value)}
                 aria-label="Evento ativo"
                 className="min-h-[40px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-extrabold text-[var(--text-primary)] max-w-sm w-full truncate"
               >
-                {visibleEvents.map((ev) => (
+                {filteredEvents.map((ev) => (
                   <option key={ev.id} value={ev.id}>
-                    {ev.name}
+                    [{getEventTypeShortBadge(getEventType(ev))}] {ev.name}
                   </option>
                 ))}
               </select>
@@ -1099,12 +1271,25 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                   {selectedEvent.location}
                 </span>
               )}
-              <span>
-                <strong className="text-[var(--text-primary)]">{selectedEvent.roadbook?.tulipas.length || 0}</strong> tulipas
+              <span
+                className={`px-1.5 py-0.5 rounded-md font-sans font-black ${
+                  selectedIsVelocity ? 'bg-red-600/20 text-rose-300' : 'bg-amber-400/20 text-amber-300'
+                }`}
+              >
+                {getEventTypeShortBadge(selectedEventType)} · {getEventTypeLabel(selectedEventType)}
               </span>
               <span>
-                <strong className="text-[var(--text-primary)]">{selectedEvent.pcs.length}</strong> PCs
+                <strong className="text-[var(--text-primary)]">{getEventRoadbookTulipas(selectedEvent).length}</strong> tulipas
               </span>
+              {selectedIsVelocity ? (
+                <span>
+                  <strong className="text-[var(--text-primary)]">{selectedEvent.stageSections?.length || 0}</strong> blocos
+                </span>
+              ) : (
+                <span>
+                  <strong className="text-[var(--text-primary)]">{selectedEvent.pcs.length}</strong> PCs
+                </span>
+              )}
               <span>
                 <strong className="text-[var(--text-primary)]">{selectedEvent.teams.length}</strong> duplas
               </span>
@@ -1179,10 +1364,14 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
               <div className="w-full max-w-md rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] p-6 text-center space-y-3">
                 <Flag className="w-8 h-8 mx-auto text-amber-400" />
                 <h2 className="text-base font-black text-[var(--text-primary)]">
-                  Nenhum evento criado por este e-mail ainda
+                  {visibleEvents.length > 0
+                    ? `Nenhum evento de ${getEventTypeLabel(adminType || 'regularidade')} ainda`
+                    : 'Nenhum evento criado por este e-mail ainda'}
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  Como Criador de Pista autorizado, você cria, levanta no mapa e gerencia exclusivamente as suas próprias provas.
+                  {visibleEvents.length > 0
+                    ? `Crie o primeiro evento de ${getEventTypeLabel(adminType || 'regularidade')} ou volte em Tipos para trocar.`
+                    : 'Como Criador de Pista autorizado, você cria, levanta no mapa e gerencia exclusivamente as suas próprias provas.'}
                 </p>
                 <button
                   type="button"
@@ -1203,17 +1392,21 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                 <div className="p-4 sm:p-5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-[10px] font-black uppercase tracking-wider text-amber-400">
-                        Pista & Planilha Oficial
+                      <div className={`text-[10px] font-black uppercase tracking-wider ${selectedIsVelocity ? 'text-rose-400' : 'text-amber-400'}`}>
+                        {selectedIsVelocity
+                          ? 'Rally de Velocidade · Stage & Road (CBA/FIA)'
+                          : 'Pista & Planilha Oficial · Regularidade (TSD)'}
                       </div>
                       <h2 className="text-base sm:text-lg font-black text-[var(--text-primary)] truncate mt-0.5">
                         {selectedEvent.name}
                       </h2>
                       <p className="text-xs text-[var(--text-secondary)] mt-0.5 font-mono tabular-nums">
-                        {selectedEvent.roadbook?.totalKm?.toFixed(3) || '0.000'} km totais ·{' '}
-                        {selectedEvent.roadbook?.tulipas.length || 0} tulipas ·{' '}
-                        {selectedEvent.pcs.length} PCs · {eventStages.length}{' '}
-                        {eventStages.length === 1 ? 'etapa' : 'etapas'}
+                        {getEventRoadbookTotalKm(selectedEvent).toFixed(3)} km totais ·{' '}
+                        {getEventRoadbookTulipas(selectedEvent).length} tulipas ·{' '}
+                        {selectedIsVelocity
+                          ? `${selectedEvent.stageSections?.length || 0} blocos`
+                          : `${selectedEvent.pcs.length} PCs`}{' '}
+                        · {eventStages.length} {eventStages.length === 1 ? 'etapa' : 'etapas'}
                       </p>
                     </div>
                     <button
@@ -1270,6 +1463,113 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                   </div>
                 </div>
 
+                {selectedIsVelocity && selectedItinerary && (
+                  <div className="rounded-2xl bg-[var(--bg-card)] border border-red-500/35 overflow-hidden">
+                    <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)]">
+                      <div>
+                        <div className="text-xs font-black uppercase tracking-wider text-rose-300">
+                          Itinerário · Stage & Road
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] font-mono tabular-nums">
+                          PE {selectedItinerary.totals.peKm.toFixed(2)} km ({selectedItinerary.totals.pePercent.toFixed(0)}%) ·
+                          Enlace {selectedItinerary.totals.liaisonKm.toFixed(2)} km · Total {selectedItinerary.totals.totalKm.toFixed(2)} km ·
+                          {selectedItinerary.waypointCount} referências
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={exportingKind === `${selectedEvent.id}_itinerary`}
+                        onClick={() => void runOfficialExport('itinerary', selectedEvent)}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-[#DC2626] hover:bg-red-500 text-xs font-black uppercase text-white whitespace-nowrap"
+                      >
+                        PDF Itinerário
+                      </button>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[640px] text-[11px]">
+                        <thead>
+                          <tr className="text-left text-[var(--text-secondary)] uppercase">
+                            <th className="px-3 py-2">TC / Trecho</th>
+                            <th className="px-2 py-2 text-right">PE km</th>
+                            <th className="px-2 py-2 text-right">Enlace km</th>
+                            <th className="px-2 py-2 text-right">Total km</th>
+                            <th className="px-2 py-2 text-right">Tempo</th>
+                            <th className="px-2 py-2 text-right">Média</th>
+                            <th className="px-3 py-2 text-right">1º Carro</th>
+                          </tr>
+                        </thead>
+                        <tbody className="font-mono tabular-nums">
+                          {selectedItinerary.rows.map((row) => (
+                            <tr key={row.sectionId} className="border-t border-[var(--border-color)]">
+                              <td className="px-3 py-2 font-sans">
+                                <strong className="text-[var(--text-primary)]">{row.tcLabel}</strong>{' '}
+                                <span className="text-[var(--text-secondary)]">{row.name} · {row.dayLabel} · {row.sectionLabel}</span>
+                              </td>
+                              <td className="px-2 py-2 text-right">{row.peKm.toFixed(2)}</td>
+                              <td className="px-2 py-2 text-right">{row.liaisonKm.toFixed(2)}</td>
+                              <td className="px-2 py-2 text-right font-black">{row.totalKm.toFixed(2)}</td>
+                              <td className="px-2 py-2 text-right">{row.timeAllowedMin !== null ? `${Math.round(row.timeAllowedMin)} min` : '--'}</td>
+                              <td className="px-2 py-2 text-right">{row.averageKmh !== null ? `${row.averageKmh.toFixed(2)} km/h` : '--'}</td>
+                              <td className="px-3 py-2 text-right font-black">{row.firstCarTime || '--:--'}</td>
+                            </tr>
+                          ))}
+                          {selectedItinerary.rows.length === 0 && (
+                            <tr className="border-t border-[var(--border-color)]">
+                              <td colSpan={7} className="px-3 py-3 font-sans text-[var(--text-secondary)]">
+                                Nenhum bloco ainda. Abra Levantar no Mapa e monte a prova em blocos.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                    {selectedItinerary.issues.length > 0 && (
+                      <div className="px-4 py-2 border-t border-[var(--border-color)] space-y-1">
+                        {selectedItinerary.issues.map((issue) => (
+                          <div key={issue.id} className={`text-[11px] font-bold ${issue.severity === 'error' ? 'text-rose-300' : 'text-amber-300'}`}>
+                            {issue.severity === 'error' ? 'Erro: ' : 'Aviso: '}{issue.message}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div key={selectedEvent.id} className="px-4 py-3 border-t border-[var(--border-color)] grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <label className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
+                        Atraso máximo por CH (min)
+                        <input
+                          type="number"
+                          min={0}
+                          defaultValue={selectedEvent.stageMaxLatenessMin ?? 15}
+                          onBlur={(e) => {
+                            const value = Number(e.target.value);
+                            if (Number.isFinite(value) && value >= 0 && value !== selectedEvent.stageMaxLatenessMin) {
+                              void handleSaveStageItineraryParams({ stageMaxLatenessMin: value });
+                            }
+                          }}
+                          className="mt-1 w-full min-h-[38px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono text-[var(--text-primary)]"
+                        />
+                      </label>
+                      <label className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
+                        Autonomia de combustível (km)
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="Ex: 50"
+                          defaultValue={selectedEvent.stageFuelRangeKm ?? ''}
+                          onBlur={(e) => {
+                            const value = e.target.value === '' ? undefined : Number(e.target.value);
+                            if ((value === undefined || (Number.isFinite(value) && value >= 0)) && value !== selectedEvent.stageFuelRangeKm) {
+                              void handleSaveStageItineraryParams({ stageFuelRangeKm: value });
+                            }
+                          }}
+                          className="mt-1 w-full min-h-[38px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono text-[var(--text-primary)]"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {!selectedIsVelocity && (
+                <>
                 {/* Barra Recolhida por Padrão: Categorias do Evento & Mapeamento de Média Travada */}
                 <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] overflow-hidden">
                   <div className="px-4 py-2.5 flex items-center justify-between gap-2">
@@ -1439,8 +1739,11 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                     </div>
                   )}
                 </div>
+                </>
+                )}
 
-                {/* Estrutura de Dias & Etapas (Provas) */}
+                {/* Estrutura de Dias & Etapas (Provas) — só Regularidade */}
+                {!selectedIsVelocity && (
                 <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-[var(--text-primary)]">
@@ -1503,6 +1806,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                     </button>
                   </form>
                 </div>
+                )}
               </div>
             </div>
           )}
@@ -1641,9 +1945,11 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                                 <span className="text-xs font-black uppercase text-amber-300">
                                   {t.category}
                                 </span>
-                                <span className="text-[10px] font-mono font-bold text-[var(--text-secondary)]">
-                                  · Média {tier}
-                                </span>
+                                {!selectedIsVelocity && (
+                                  <span className="text-[10px] font-mono font-bold text-[var(--text-secondary)]">
+                                    · Média {tier}
+                                  </span>
+                                )}
                                 <span className="text-[11px] font-mono font-bold text-[var(--text-primary)] tabular-nums">
                                   · {t.carNumber ? `Nº solicitado: #${t.carNumber}` : 'Nº automático'}
                                 </span>
@@ -1756,7 +2062,9 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                       >
                         {categoryOrder.map((cat) => (
                           <option key={cat} value={cat}>
-                            {cat} (Média {getCategorySpeedTierForEvent(selectedEvent, cat)})
+                            {selectedIsVelocity
+                              ? cat
+                              : `${cat} (Média ${getCategorySpeedTierForEvent(selectedEvent, cat)})`}
                           </option>
                         ))}
                       </select>
@@ -1774,6 +2082,15 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                         placeholder="Veículo (ex: Troller T4)"
                         className="min-h-[42px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
                       />
+                      {selectedIsVelocity && (
+                        <input
+                          type="text"
+                          value={teamCity}
+                          onChange={(e) => setTeamCity(e.target.value)}
+                          placeholder="Cidade da dupla"
+                          className="min-h-[42px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
+                        />
+                      )}
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1888,11 +2205,13 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                               >
                                 <Pencil className="w-3 h-3" />
                               </button>
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-black ${meta.badgeClass}`}
-                              >
-                                Média {tier}
-                              </span>
+                              {!selectedIsVelocity && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-black ${meta.badgeClass}`}
+                                >
+                                  Média {tier}
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -2233,7 +2552,18 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
             </div>
           )}
 
-          {activeSection === 'results' && (
+          {activeSection === 'results' && selectedIsVelocity && selectedEvent && (
+            <StageResultsAdmin
+              event={selectedEvent}
+              confirmedTeams={confirmedTeams}
+              onSaveEvent={onSaveEvent}
+              showToast={showToast}
+              exportingPdf={exportingKind === `${selectedEvent.id}_stage_results`}
+              onExportPdf={() => void runOfficialExport('stage_results', selectedEvent)}
+            />
+          )}
+
+          {activeSection === 'results' && !selectedIsVelocity && (
             <div className="flex-1 flex flex-col min-h-0">
               <div className="shrink-0 p-2.5 bg-[var(--bg-surface)] border-b border-[var(--border-color)] space-y-2">
                 <div className="mx-auto w-full max-w-6xl flex flex-wrap items-center justify-between gap-2">
@@ -2447,19 +2777,52 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                     <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-[10px] font-black uppercase tracking-wider text-amber-400">
-                          Central Oficial de Documentos &amp; Arquivos
+                          {selectedIsVelocity
+                            ? 'Documentos & PDFs · Velocidade (Stage & Road)'
+                            : 'Central Oficial de Documentos & Arquivos'}
                         </div>
                         <h2 className="text-base sm:text-lg font-black text-[var(--text-primary)] truncate">
                           {selectedEvent.name}
                         </h2>
                         <p className="text-xs text-[var(--text-secondary)] font-mono tabular-nums mt-0.5">
-                          {selectedEvent.roadbook?.tulipas.length || 0} tulipas ·{' '}
-                          {confirmedTeams.length} duplas confirmadas ·{' '}
-                          {eventDataloggers.length} dataloggers
+                          {selectedIsVelocity
+                            ? `${selectedEvent.stageSections?.length || 0} blocos · ${getEventRoadbookTulipas(selectedEvent).length} referências · ${confirmedTeams.length} duplas · ${Object.keys(selectedEvent.stageResults?.entries || {}).length} tempos lançados`
+                            : `${selectedEvent.roadbook?.tulipas.length || 0} tulipas · ${confirmedTeams.length} duplas confirmadas · ${eventDataloggers.length} dataloggers`}
                         </p>
                       </div>
                     </div>
 
+                    {selectedIsVelocity ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                        {(
+                          [
+                            { kind: 'itinerary', title: 'PDF — Itinerário Stage & Road', desc: 'Seções, PE/enlace/total, tempo permitido, média e hora do 1º carro.', color: 'text-rose-300' },
+                            { kind: 'roadbook', title: 'PDF — Livro de Bordo de Velocidade', desc: 'Tulipas com CH, largada SS, chegada lançada, STOP, ambulância e chicane.', color: 'text-amber-300' },
+                            { kind: 'startlist', title: 'PDF — Lista de Largada', desc: 'Ordem de largada por categoria (Rally 2 a SSV), carros e duplas.', color: 'text-sky-400' },
+                            { kind: 'entrants', title: 'PDF — Lista de Inscritos', desc: 'Duplas confirmadas e pendentes com categoria, veículo e contatos.', color: 'text-violet-300' },
+                            { kind: 'stage_results', title: 'PDF — Resultados por Categoria', desc: 'Tabela completa: tempos por SS, penalização, bônus, total, diferenças e NC/NL.', color: 'text-rose-400' },
+                            { kind: 'pitstop', title: 'Arquivo Digital (.pitstop)', desc: 'Pacote offline completo da prova para distribuir.', color: 'text-emerald-400' },
+                          ] as Array<{ kind: 'itinerary' | 'roadbook' | 'startlist' | 'entrants' | 'stage_results' | 'pitstop'; title: string; desc: string; color: string }>
+                        ).map((docCard) => (
+                          <button
+                            key={docCard.kind}
+                            type="button"
+                            disabled={exportingKind === `${selectedEvent.id}_${docCard.kind}`}
+                            onClick={() => void runOfficialExport(docCard.kind, selectedEvent)}
+                            className="p-4 rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-[var(--border-color)] text-left flex flex-col justify-between gap-3 transition min-h-[130px]"
+                          >
+                            <div>
+                              <div className="text-sm font-black text-[var(--text-primary)]">{docCard.title}</div>
+                              <div className="text-xs text-[var(--text-secondary)] mt-1">{docCard.desc}</div>
+                            </div>
+                            <div className={`text-xs font-black uppercase flex items-center gap-1.5 ${docCard.color}`}>
+                              <Download className="w-3.5 h-3.5" />
+                              <span>{exportingKind === `${selectedEvent.id}_${docCard.kind}` ? 'Gerando...' : 'Baixar / Imprimir'}</span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                       <button
                         type="button"
@@ -2621,6 +2984,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                         </div>
                       </button>
                     </div>
+                    )}
                   </>
                 ) : (
                   <div className="p-6 text-center text-xs text-[var(--text-secondary)]">
@@ -2702,6 +3066,9 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
         </div>
       </div>
 
+      </>
+      )}
+
       {/* Modal Limpo: + Novo Evento / Editar Evento */}
       {showEventModal && (
         <div
@@ -2711,11 +3078,11 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
         >
           <form
             onSubmit={handleSaveEventForm}
-            className="w-full max-w-md rounded-t-2xl sm:rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl overflow-hidden"
+            className="w-full max-w-lg rounded-t-2xl sm:rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl overflow-hidden max-h-[92vh] overflow-y-auto"
           >
             <div className="px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
               <h3 className="text-sm font-black uppercase text-amber-300">
-                {editingEventId ? 'Editar Informações do Evento' : 'Novo Evento de Regularidade'}
+                {editingEventId ? 'Editar Informações do Evento' : 'Novo Evento'}
               </h3>
               <button
                 type="button"
@@ -2726,16 +3093,82 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
               </button>
             </div>
             <div className="p-4 space-y-3">
+              {evtStep === 1 && (
+              <div>
+                <label className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block mb-1.5">
+                  Qual rally você vai criar?
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={Boolean(editingEventId)}
+                    onClick={() => { setEvtType('regularidade'); setEvtStep(2); }}
+                    className={`min-h-[120px] p-4 rounded-2xl border text-left transition disabled:cursor-not-allowed ${
+                      evtType === 'regularidade'
+                        ? 'bg-amber-400/20 border-amber-400 ring-2 ring-amber-400/50'
+                        : 'bg-[var(--bg-card)] border-[var(--border-strong)] hover:border-amber-400/60'
+                    }`}
+                  >
+                    <span className="block text-sm font-black uppercase text-amber-300">Regularidade</span>
+                    <span className="block text-[11px] font-bold text-[var(--text-secondary)] mt-0.5">
+                      TSD Brasil · médias A/B/C, PCs, planilha
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(editingEventId)}
+                    onClick={() => {
+                      setEvtType('velocidade');
+                      setEvtStep(2);
+                      setImportedEvtPayload(null);
+                      setImportEvtError(null);
+                    }}
+                    className={`min-h-[120px] p-4 rounded-2xl border text-left transition disabled:cursor-not-allowed ${
+                      evtType === 'velocidade'
+                        ? 'bg-red-600/20 border-red-500 ring-2 ring-red-500/50'
+                        : 'bg-[var(--bg-card)] border-[var(--border-strong)] hover:border-red-500/60'
+                    }`}
+                  >
+                    <span className="block text-sm font-black uppercase text-rose-300">Velocidade</span>
+                    <span className="block text-[11px] font-bold text-[var(--text-secondary)] mt-0.5">
+                      Stage &amp; Road CBA/FIA · SS/PE, CH, STOP, itinerário
+                    </span>
+                  </button>
+                </div>
+                {!editingEventId && !evtType && (
+                  <p className="text-[11px] font-bold text-amber-300 mt-1.5">
+                    Escolha o tipo para continuar. Depois de criado, o tipo não muda.
+                  </p>
+                )}
+                {editingEventId && evtType && (
+                  <p className="text-[11px] font-bold text-[var(--text-secondary)] mt-1.5">
+                    {getEventTypeFullLabel(evtType)} — para outro tipo, crie um novo evento.
+                  </p>
+                )}
+              </div>
+              )}
+              {evtStep === 2 && (
+              <>
+              {!editingEventId && evtType && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] px-3 py-2">
+                  <span className="text-xs font-black uppercase text-[var(--text-primary)]">
+                    {evtType === 'velocidade' ? 'Rally de Velocidade' : 'Rally de Regularidade'}
+                  </span>
+                  <button type="button" onClick={() => setEvtStep(1)} className="text-[11px] font-black uppercase text-amber-300">
+                    Trocar tipo
+                  </button>
+                </div>
+              )}
               <div>
                 <label className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
-                  Nome do Evento
+                  {editingEventId ? 'Nome do Evento' : 'Nome do Evento'}
                 </label>
                 <input
                   type="text"
                   required
                   value={evtName}
                   onChange={(e) => setEvtName(e.target.value)}
-                  placeholder="Ex: Copa Sul de Regularidade 2026"
+                  placeholder={evtType === 'velocidade' ? 'Ex: Rally Nova Prata 2026' : 'Ex: Copa Sul de Regularidade 2026'}
                   className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
                 />
               </div>
@@ -2765,7 +3198,15 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                 </div>
               </div>
 
-              {!editingEventId && (
+              {!editingEventId && evtType === 'velocidade' && (
+                <div className="pt-2 border-t border-[var(--border-color)]">
+                  <p className="text-[11px] font-bold text-[var(--text-secondary)] leading-relaxed">
+                    O traçado de velocidade é importado depois, dentro do levantamento, bloco a bloco
+                    (GPX/KML/KMZ). Aqui o evento nasce limpo, já no modo Stage &amp; Road.
+                  </p>
+                </div>
+              )}
+              {!editingEventId && evtType !== 'velocidade' && (
                 <div className="pt-2 border-t border-[var(--border-color)] space-y-2">
                   <label className="w-full min-h-[48px] px-3 py-2.5 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-dashed border-amber-400/50 text-xs font-extrabold text-amber-300 flex items-center justify-center gap-2 cursor-pointer text-center">
                     <Upload className="w-4 h-4 shrink-0" />
@@ -2806,6 +3247,8 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                   )}
                 </div>
               )}
+              </>
+              )}
             </div>
             <div className="px-4 py-3 border-t border-[var(--border-color)] flex items-center justify-end gap-2">
               <button
@@ -2817,10 +3260,17 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={savingEvt}
-                className="min-h-[42px] px-4 rounded-xl bg-[#E10600] hover:bg-[#FF1A14] text-xs font-black uppercase text-white"
+                disabled={savingEvt || (!editingEventId && !evtType)}
+                style={evtStep === 1 ? { display: 'none' } : undefined}
+                className="min-h-[42px] px-4 rounded-xl bg-[#E10600] hover:bg-[#FF1A14] disabled:opacity-40 disabled:cursor-not-allowed text-xs font-black uppercase text-white"
               >
-                {editingEventId ? 'Salvar Alterações' : 'Criar Evento'}
+                {editingEventId
+                  ? 'Salvar Alterações'
+                  : evtType === 'velocidade'
+                    ? 'Criar Rally de Velocidade'
+                    : evtType === 'regularidade'
+                      ? 'Criar Rally de Regularidade'
+                      : 'Escolha o Tipo'}
               </button>
             </div>
           </form>

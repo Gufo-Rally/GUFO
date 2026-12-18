@@ -6,6 +6,7 @@ import type {
   TulipaIconKind,
 } from '../types/rally';
 import { parseTrackFileToGeoResult } from './geoKmlParser';
+import { computeAverageKmh, parseDurationToMinutes } from './stageItinerary';
 import { computeLocalBearingDeg, haversineMeters } from './rallyEngine';
 
 export interface StageTrackPoint {
@@ -100,6 +101,12 @@ export function getStageControlBadgeLabel(
       return 'REAGRUPAMENTO';
     case 'service_park':
       return 'PARQUE DE APOIO';
+    case 'ambulance':
+      return 'AMBULÂNCIA';
+    case 'chicane':
+      return 'CHICANE';
+    case 'parc_ferme':
+      return 'PARQUE FECHADO';
     default:
       return null;
   }
@@ -325,6 +332,9 @@ function resolveControlKind(row: RoadbookTulipa): StageControlKind {
   if (row.tulipaIcon === 'fia_stop') return 'stop';
   if (row.tulipaIcon === 'fia_service_park') return 'service_park';
   if (row.tulipaIcon === 'fia_zvc') return 'zvc_start';
+  if (row.tulipaIcon === 'fia_ambulance') return 'ambulance';
+  if (row.tulipaIcon === 'fia_chicane') return 'chicane';
+  if (row.tulipaIcon === 'fia_parc_ferme') return 'parc_ferme';
   return 'none';
 }
 
@@ -413,6 +423,89 @@ export function validateStageRoadbookIntegrity(
         });
       }
     }
+
+    // Segurança CBA/FIA: ambulância após a largada e chicane antes do STOP.
+    if (sec.blockKind === 'SS' && rows.length > 0) {
+      const sortedRows = [...rows].sort((a, b) => a.totalKm - b.totalKm);
+      const sortedControls = sortedRows.map(resolveControlKind);
+      const startIdx = sortedControls.indexOf('ss_start');
+      const stopIdx = sortedControls.indexOf('stop');
+      const ambulanceIdx = sortedControls.indexOf('ambulance');
+      const chicaneIdx = sortedControls.indexOf('chicane');
+      if (startIdx >= 0 && (ambulanceIdx < 0 || ambulanceIdx < startIdx)) {
+        issues.push({
+          id: `val_ss_no_ambulance_${sec.id}`,
+          severity: 'warning',
+          sectionId: sec.id,
+          sectionName: sec.name,
+          blockKind: 'SS',
+          message: `Especial "${sec.name}" sem ambulância marcada após a largada SS.`,
+        });
+      }
+      if (stopIdx >= 0 && chicaneIdx < 0) {
+        issues.push({
+          id: `val_ss_no_chicane_${sec.id}`,
+          severity: 'warning',
+          sectionId: sec.id,
+          sectionName: sec.name,
+          blockKind: 'SS',
+          message: `Especial "${sec.name}" com STOP sem chicane de redução antes do controle.`,
+        });
+      }
+      if (stopIdx >= 0 && chicaneIdx > stopIdx) {
+        issues.push({
+          id: `val_ss_chicane_after_stop_${sec.id}`,
+          severity: 'error',
+          sectionId: sec.id,
+          sectionName: sec.name,
+          blockKind: 'SS',
+          message: `Chicane da especial "${sec.name}" está depois do STOP: ela deve ficar antes do controle.`,
+        });
+      }
+    }
+
+    // Média do trecho: distância conhecida exige tempo; média absurda é erro/aviso.
+    const secRowsSorted = [...rows].sort((a, b) => a.totalKm - b.totalKm);
+    const secSpanKm =
+      secRowsSorted.length >= 2
+        ? Math.max(0, secRowsSorted[secRowsSorted.length - 1].totalKm - secRowsSorted[0].totalKm)
+        : sec.stageDistanceKm || 0;
+    const secTimeMin =
+      parseDurationToMinutes(sec.timeAllowedStr) ?? parseDurationToMinutes(sec.idealDurationStr);
+    if (secSpanKm > 0 && secTimeMin === null) {
+      issues.push({
+        id: `val_no_time_${sec.id}`,
+        severity: 'warning',
+        sectionId: sec.id,
+        sectionName: sec.name,
+        blockKind: sec.blockKind,
+        message: `Trecho "${sec.name}" com distância conhecida sem tempo permitido: média não calculada.`,
+      });
+    }
+    const secAvg = computeAverageKmh(secSpanKm, secTimeMin);
+    if (secAvg !== null) {
+      const errorLimit = sec.blockKind === 'SS' ? 200 : 130;
+      const warningLimit = sec.blockKind === 'SS' ? 140 : 80;
+      if (secAvg > errorLimit) {
+        issues.push({
+          id: `val_avg_error_${sec.id}`,
+          severity: 'error',
+          sectionId: sec.id,
+          sectionName: sec.name,
+          blockKind: sec.blockKind,
+          message: `Média impossível no trecho "${sec.name}": ${secAvg.toFixed(2)} km/h. Confira distância e tempo permitido.`,
+        });
+      } else if (secAvg > warningLimit) {
+        issues.push({
+          id: `val_avg_warn_${sec.id}`,
+          severity: 'warning',
+          sectionId: sec.id,
+          sectionName: sec.name,
+          blockKind: sec.blockKind,
+          message: `Média alta no trecho "${sec.name}": ${secAvg.toFixed(2)} km/h. Confira distância e tempo permitido.`,
+        });
+      }
+    }
   });
 
   // Fallback check if user started ZVC inside any section without Fim ZVC anywhere after
@@ -446,6 +539,15 @@ function inferStageControlFromWaypointName(name: string): {
   blockHint?: StageBlockKind;
 } {
   const upper = name.toUpperCase();
+  if (/AMBUL|MEDICAL|MÉDIC|MEDIC|RESGATE/.test(upper)) {
+    return { controlKind: 'ambulance', icon: 'fia_ambulance', blockHint: 'SS' };
+  }
+  if (/CHICANE|CHICANA/.test(upper)) {
+    return { controlKind: 'chicane', icon: 'fia_chicane', blockHint: 'SS' };
+  }
+  if (/PARQUE\s*FECHADO|PARC\s*FERM/.test(upper)) {
+    return { controlKind: 'parc_ferme', icon: 'fia_parc_ferme', blockHint: 'PARK' };
+  }
   if (/\bSTOP\b|\bPARE\b/.test(upper)) {
     return { controlKind: 'stop', icon: 'fia_stop', blockHint: 'SS' };
   }
@@ -794,4 +896,236 @@ ${wptPlacemarks}
   </Document>
 </kml>
 `;
+}
+
+/**
+ * Modelo padrão de seção de velocidade, para ACRESCENTAR ao final dos blocos
+ * existentes (nunca apaga nem substitui o que o criador já montou):
+ * Parque de Apoio -> Deslocamento -> SS/PE -> Reagrupamento/Apoio -> Parque Fechado.
+ */
+export function createStandardStageSectionTemplate(
+  existingSections: StageSectionHeader[] = [],
+  idSeed: string | number = Date.now()
+): StageSectionHeader[] {
+  const last = existingSections[existingSections.length - 1];
+  const dayLabel = last?.dayLabel || 'Dia 1';
+  const sectionLabel = last?.sectionLabel || 'Seção 1';
+  const countKind = (kind: StageBlockKind) =>
+    existingSections.filter((section) => section.blockKind === kind).length;
+  const deslNumber = countKind('DESL') + 1;
+  const ssNumber = countKind('SS') + 1;
+  const base = {
+    dayLabel,
+    sectionLabel,
+    firstCarIdealTime: '08:00',
+  };
+  return [
+    {
+      ...base,
+      id: `sec_park_${idSeed}_apoio`,
+      blockKind: 'PARK',
+      name: 'Parque de Apoio',
+      idealDurationStr: '00:20',
+      timeAllowedStr: '00:20',
+    },
+    {
+      ...base,
+      id: `sec_desl_${idSeed}_${deslNumber}`,
+      blockKind: 'DESL',
+      name: `Deslocamento ${deslNumber}`,
+      idealDurationStr: '00:25',
+      timeAllowedStr: '00:35',
+      chCode: `CH ${deslNumber}`,
+    },
+    {
+      ...base,
+      id: `sec_ss_${idSeed}_${ssNumber}`,
+      blockKind: 'SS',
+      name: `SS ${ssNumber} / PE ${ssNumber}`,
+      idealDurationStr: '00:15',
+      timeAllowedStr: '00:25',
+    },
+    {
+      ...base,
+      id: `sec_reagr_${idSeed}_${countKind('REAGR') + 1}`,
+      blockKind: 'REAGR',
+      name: 'Reagrupamento / Apoio',
+      idealDurationStr: '00:20',
+      timeAllowedStr: '00:20',
+    },
+    {
+      ...base,
+      id: `sec_park_${idSeed}_fechado`,
+      blockKind: 'PARK',
+      name: 'Parque Fechado',
+      idealDurationStr: '00:10',
+      timeAllowedStr: '00:10',
+    },
+  ];
+}
+
+function nextDuplicatedSectionName(name: string, existingNames: string[]): string {
+  const trimmed = name.trim() || 'SS';
+  const trailing = trimmed.match(/^(.*?)(\d+)\s*$/);
+  let candidate = trailing
+    ? `${trailing[1].trimEnd()} ${Number(trailing[2]) + 1}`
+    : `${trimmed} 2`;
+  let guard = 2;
+  while (existingNames.includes(candidate)) {
+    guard += 1;
+    candidate = trailing
+      ? `${trailing[1].trimEnd()} ${Number(trailing[2]) + guard - 1}`
+      : `${trimmed} ${guard}`;
+  }
+  return candidate;
+}
+
+export interface DuplicateStageSectionResult {
+  sections: StageSectionHeader[];
+  tulipas: RoadbookTulipa[];
+  track: StageTrackPoint[];
+  newSectionId: string | null;
+  shiftKm: number;
+}
+
+/**
+ * Duplica um bloco/SS logo depois do original: copia cabeçalho, referências e
+ * pontos de track da seção, deslocando em km tudo o que vem depois.
+ * Índices de rota da cópia são remapeados para os pontos copiados; quando não
+ * há correspondência segura, o índice é limpo para não apontar para ponto errado.
+ */
+export function duplicateStageSection(input: {
+  sections: StageSectionHeader[];
+  tulipas: RoadbookTulipa[];
+  track: StageTrackPoint[];
+  sectionId: string;
+  idSeed?: string | number;
+}): DuplicateStageSectionResult {
+  const { sections, tulipas, track, sectionId } = input;
+  const sectionIndex = sections.findIndex((section) => section.id === sectionId);
+  if (sectionIndex < 0) {
+    return { sections, tulipas, track, newSectionId: null, shiftKm: 0 };
+  }
+  const original = sections[sectionIndex];
+  const sectionRows = tulipas
+    .filter((row) => row.stageSectionId === sectionId)
+    .sort((a, b) => a.totalKm - b.totalKm);
+  const sectionTrackIndexes = track
+    .map((pt, idx) => (pt.stageSectionId === sectionId ? idx : -1))
+    .filter((idx) => idx >= 0);
+  const sectionTrack = sectionTrackIndexes.map((idx) => track[idx]);
+
+  const kmCandidates: number[] = [];
+  if (sectionRows.length > 0) {
+    kmCandidates.push(sectionRows[0].totalKm, sectionRows[sectionRows.length - 1].totalKm);
+  }
+  if (sectionTrack.length > 0) {
+    kmCandidates.push(sectionTrack[0].km, sectionTrack[sectionTrack.length - 1].km);
+  }
+  const startKm = kmCandidates.length > 0 ? Math.min(...kmCandidates) : 0;
+  const endKm = kmCandidates.length > 0 ? Math.max(...kmCandidates) : startKm;
+  const shiftKm = Number(Math.max(0, endKm - startKm).toFixed(3));
+
+  const newSectionId = `sec_dup_${input.idSeed ?? Date.now()}_${sectionId}`;
+  const copiedSection: StageSectionHeader = {
+    ...original,
+    id: newSectionId,
+    name: nextDuplicatedSectionName(
+      original.name,
+      sections.map((section) => section.name)
+    ),
+  };
+  const nextSections = [
+    ...sections.slice(0, sectionIndex + 1),
+    copiedSection,
+    ...sections.slice(sectionIndex + 1),
+  ];
+
+  // Track: copia os pontos da seção logo após o último ponto dela.
+  const insertTrackIndex =
+    sectionTrackIndexes.length > 0
+      ? sectionTrackIndexes[sectionTrackIndexes.length - 1] + 1
+      : track.findIndex((pt) => pt.km > endKm);
+  const effectiveInsertTrackIndex = insertTrackIndex < 0 ? track.length : insertTrackIndex;
+  const copiedTrack: StageTrackPoint[] = sectionTrack.map((pt) => ({
+    ...pt,
+    km: Number((pt.km + shiftKm).toFixed(3)),
+    stageSectionId: newSectionId,
+  }));
+  const firstSectionTrackIndex = sectionTrackIndexes[0] ?? -1;
+  const nextTrack: StageTrackPoint[] = [
+    ...track.slice(0, effectiveInsertTrackIndex),
+    ...copiedTrack,
+    ...track.slice(effectiveInsertTrackIndex).map((pt) => ({
+      ...pt,
+      km: Number((pt.km + shiftKm).toFixed(3)),
+    })),
+  ];
+
+  const sortedTulipas = [...tulipas].sort((a, b) => a.totalKm - b.totalKm);
+  const copiedRows: RoadbookTulipa[] = sectionRows.map((row) => {
+    let routePointIndex: number | undefined;
+    if (
+      typeof row.routePointIndex === 'number' &&
+      firstSectionTrackIndex >= 0 &&
+      sectionTrackIndexes.includes(row.routePointIndex)
+    ) {
+      routePointIndex =
+        effectiveInsertTrackIndex + (row.routePointIndex - firstSectionTrackIndex);
+    }
+    return {
+      ...row,
+      totalKm: Number((row.totalKm + shiftKm).toFixed(3)),
+      displayKm:
+        typeof row.displayKm === 'number'
+          ? Number((row.displayKm + shiftKm).toFixed(3))
+          : row.displayKm,
+      distanceAlongRouteKm:
+        typeof row.distanceAlongRouteKm === 'number'
+          ? Number((row.distanceAlongRouteKm + shiftKm).toFixed(3))
+          : row.distanceAlongRouteKm,
+      stageSectionId: newSectionId,
+      routePointIndex,
+      verifiedDeltaM: undefined,
+      verifiedAtIso: undefined,
+    };
+  });
+
+  const nextTulipas: RoadbookTulipa[] = [];
+  let copyInserted = false;
+  sortedTulipas.forEach((row) => {
+    const isAfterSection =
+      row.stageSectionId !== sectionId && row.totalKm > endKm;
+    if (!copyInserted && isAfterSection) {
+      nextTulipas.push(...copiedRows);
+      copyInserted = true;
+    }
+    nextTulipas.push({
+      ...row,
+      totalKm: isAfterSection ? Number((row.totalKm + shiftKm).toFixed(3)) : row.totalKm,
+      displayKm:
+        isAfterSection && typeof row.displayKm === 'number'
+          ? Number((row.displayKm + shiftKm).toFixed(3))
+          : row.displayKm,
+      distanceAlongRouteKm:
+        isAfterSection && typeof row.distanceAlongRouteKm === 'number'
+          ? Number((row.distanceAlongRouteKm + shiftKm).toFixed(3))
+          : row.distanceAlongRouteKm,
+      routePointIndex:
+        typeof row.routePointIndex === 'number' &&
+        row.routePointIndex >= effectiveInsertTrackIndex
+          ? row.routePointIndex + copiedTrack.length
+          : row.routePointIndex,
+    });
+  });
+  if (!copyInserted) nextTulipas.push(...copiedRows);
+
+  const recalculated = recalculateStageRoadbook(nextTulipas, nextSections, nextTrack);
+  return {
+    sections: recalculated.sections,
+    tulipas: recalculated.tulipas,
+    track: nextTrack,
+    newSectionId,
+    shiftKm,
+  };
 }

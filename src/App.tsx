@@ -4,6 +4,7 @@ import { Capacitor } from '@capacitor/core';
 import { Crown, Lock, X } from 'lucide-react';
 import { AdminSecretLoginModal } from './components/AdminSecretLoginModal';
 import { DeviceLicenseGateScreen } from './components/DeviceLicenseGateScreen';
+import { CompetitorModeChoice } from './components/CompetitorModeChoice';
 import { GufoLoginScreen } from './components/GufoLoginScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -63,6 +64,20 @@ const isNativeAndroid =
   Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 
 const RALLY_MODE_STORAGE_KEY = 'pitstop_rally_mode_v1';
+const APP_ROLE_STORAGE_KEY = 'pitstop_app_role_v1';
+
+export type AppRole = 'competidor' | 'organizador';
+
+function readSavedAppRole(): AppRole {
+  if (typeof window === 'undefined') return 'competidor';
+  try {
+    return window.localStorage.getItem(APP_ROLE_STORAGE_KEY) === 'organizador'
+      ? 'organizador'
+      : 'competidor';
+  } catch {
+    return 'competidor';
+  }
+}
 
 function readSavedRallyMode(): RallyMode {
   if (typeof window === 'undefined') return 'velocidade';
@@ -223,6 +238,7 @@ export default function App() {
     readUrlRoute()
   );
   const [rallyMode, setRallyModeState] = useState<RallyMode>(() => readSavedRallyMode());
+  const [appRole, setAppRoleState] = useState<AppRole>(() => readSavedAppRole());
   const adminSession = useAdminLicenseSession();
   const [, setFlavorVersion] = useState(0);
   useEffect(() => {
@@ -268,6 +284,7 @@ export default function App() {
   );
   const [bypassLoginForRegistration, setBypassLoginForRegistration] = useState(false);
   const [velocityPortalActive, setVelocityPortalActive] = useState(false);
+  const [showCompetitorModeChoice, setShowCompetitorModeChoice] = useState(false);
   const [regModalTrigger, setRegModalTrigger] = useState<{
     nonce: number;
     prefillEmail?: string;
@@ -287,9 +304,17 @@ export default function App() {
   const effectiveOrganizerEmail = savedCompetitorEmail || user?.email || '';
   const isSuperAdmin =
     Boolean(adminSession) || isSuperAdminEmail(effectiveOrganizerEmail);
-  const canAccessOrganizer =
+  // Admin/Organizador: e-mail liberado E aparelho autorizado (ID licenciado).
+  // A sessão admin secreta libera o aparelho (isAdminBypass), então o dono
+  // nunca fica trancado fora: basta o login secreto de admin neste aparelho.
+  const deviceAuthorizedForAdmin = deviceLicense.status === 'allowed';
+  const organizerEmailAllowed =
     isSuperAdmin ||
     isAuthorizedOrganizerEmail(effectiveOrganizerEmail, authorizedOrganizers);
+  const canAccessOrganizer = organizerEmailAllowed && deviceAuthorizedForAdmin;
+  // Papel lembrado; sem acesso de organizador, nunca entra como Organizador.
+  const effectiveRole: AppRole =
+    canAccessOrganizer && appRole === 'organizador' ? 'organizador' : 'competidor';
 
   useEffect(() => {
     if (footerTapCount === 0) return;
@@ -363,13 +388,49 @@ export default function App() {
     }
   };
 
+  const selectAppRole = (role: AppRole) => {
+    const next: AppRole = role === 'organizador' && !canAccessOrganizer ? 'competidor' : role;
+    setAppRoleState(next);
+    try {
+      window.localStorage.setItem(APP_ROLE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors in restricted WebViews
+    }
+    if (next === 'organizador') {
+      updateRallyMode('regularidade');
+      setRequestedRegView({ view: 'regularity_admin', nonce: Date.now() });
+      setActiveTab('navegacao');
+    } else {
+      setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
+      setActiveTab(effectiveRallyMode === 'regularidade' ? 'navegacao' : 'velocidade');
+    }
+  };
+
+  // Papel Organizador lembrado: entra direto em Eventos (Admin limpo).
+  const [roleBootstrapped, setRoleBootstrapped] = useState(false);
   useEffect(() => {
+    if (roleBootstrapped || !canAccessOrganizer || appRole !== 'organizador') return;
+    setRoleBootstrapped(true);
+    updateRallyMode('regularidade');
+    setRequestedRegView({ view: 'regularity_admin', nonce: Date.now() });
+    setActiveTab('navegacao');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canAccessOrganizer, appRole, roleBootstrapped]);
+
+  useEffect(() => {
+    if (effectiveRole === 'organizador') {
+      if (activeTab === 'calculadora' || activeTab === 'velocidade') {
+        setRequestedRegView({ view: 'regularity_admin', nonce: Date.now() });
+        setActiveTab('navegacao');
+      }
+      return;
+    }
     if (effectiveRallyMode === 'regularidade' && activeTab === 'velocidade') {
       setActiveTab('navegacao');
     } else if (effectiveRallyMode === 'velocidade' && activeTab === 'navegacao') {
       setActiveTab('velocidade');
     }
-  }, [effectiveRallyMode, activeTab]);
+  }, [effectiveRallyMode, activeTab, effectiveRole]);
 
   // Sync user account/subscription cleanly when online (only when gate is enabled)
   useEffect(() => {
@@ -499,13 +560,13 @@ export default function App() {
     setSavedCompetitorEmail('');
     setBypassLoginForRegistration(false);
     setVelocityPortalActive(false);
+    setShowCompetitorModeChoice(false);
     setRegularityScreenMode('pre_start');
   }, []);
 
   const isPilotUrl =
     typeof window !== 'undefined' &&
     Boolean(new URLSearchParams(window.location.search).get('piloto'));
-  const canAccessVelocity = deviceLicense.status === 'allowed' || isSuperAdmin;
   const shouldShowGufoLogin =
     !publicResultSlug &&
     !isApuracao &&
@@ -523,19 +584,48 @@ export default function App() {
     (regularityScreenMode === 'regularity_admin' || regularityScreenMode === 'organizer_survey');
   const isRegulTabActive = activeTab === 'navegacao' && !isOrganizerTabActive;
 
-  const mainScreen = shouldShowGufoLogin ? (
+  const mainScreen = showCompetitorModeChoice && savedCompetitorEmail ? (
+    <CompetitorModeChoice
+      email={savedCompetitorEmail}
+      currentMode={rallyMode}
+      onChoose={(mode) => {
+        setShowCompetitorModeChoice(false);
+        updateRallyMode(mode);
+        if (mode === 'velocidade') {
+          setVelocityPortalActive(true);
+          setActiveTab('velocidade');
+        } else {
+          setVelocityPortalActive(false);
+          setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
+          setActiveTab('navegacao');
+        }
+      }}
+    />
+  ) : shouldShowGufoLogin ? (
     <GufoLoginScreen
       deviceId={deviceLicense.identity.deviceId}
-      canAccessVelocity={canAccessVelocity}
       onEnterRegularity={(email) => {
         const norm = normalizeEmail(email);
         saveCompetitorEmail(norm);
         setSavedCompetitorEmail(norm);
         setBypassLoginForRegistration(false);
         setVelocityPortalActive(false);
-        updateRallyMode('regularidade');
-        setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
-        setActiveTab('navegacao');
+        // Organizador lembrado com e-mail liberado + aparelho autorizado entra
+        // direto no Admin, sem tela de escolha de modo do competidor.
+        const emailAllowed =
+          isSuperAdminEmail(norm) ||
+          isAuthorizedOrganizerEmail(norm, authorizedOrganizers) ||
+          Boolean(adminSession);
+        if (emailAllowed && deviceAuthorizedForAdmin && readSavedAppRole() === 'organizador') {
+          setAppRoleState('organizador');
+          updateRallyMode('regularidade');
+          setRequestedRegView({ view: 'regularity_admin', nonce: Date.now() });
+          setActiveTab('navegacao');
+          return;
+        }
+        setAppRoleState('competidor');
+        try { window.localStorage.setItem(APP_ROLE_STORAGE_KEY, 'competidor'); } catch { /* noop */ }
+        setShowCompetitorModeChoice(true);
       }}
       onOpenRegistration={(prefillEmail) => {
         setBypassLoginForRegistration(true);
@@ -547,11 +637,6 @@ export default function App() {
           nonce: Date.now(),
           prefillEmail: prefillEmail?.trim() || '',
         });
-      }}
-      onEnterVelocity={() => {
-        setVelocityPortalActive(true);
-        updateRallyMode('velocidade');
-        setActiveTab('velocidade');
       }}
       onOpenSuperAdminLogin={() => setShowAdminSecretModal(true)}
     />
@@ -595,7 +680,29 @@ export default function App() {
                 aria-label="Menu principal"
                 className="flex min-w-0 flex-1 items-center justify-between gap-1 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)]/90 p-1 lg:flex-none lg:gap-1.5"
               >
-                {effectiveRallyMode === 'regularidade' ? (
+                {effectiveRole === 'organizador' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateRallyMode('regularidade');
+                      setRequestedRegView({ view: 'regularity_admin', nonce: Date.now() });
+                      setActiveTab('navegacao');
+                    }}
+                    aria-label="Eventos"
+                    title="Eventos · Regularidade / Velocidade"
+                    className={`relative overflow-hidden min-w-0 flex-1 lg:flex-none inline-flex min-h-[48px] flex-col lg:min-h-[42px] lg:flex-row items-center justify-center gap-1 lg:gap-2 rounded-xl border px-1.5 py-1 sm:px-3.5 lg:px-4 text-[11px] sm:text-xs font-bold tracking-wide transition-colors duration-75 active:scale-[0.98] whitespace-nowrap ${
+                      isOrganizerTabActive
+                        ? 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-text)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                        : 'border-transparent text-[var(--ps-muted)] hover:border-[var(--ps-border)] hover:bg-[var(--ps-surface)]/70 hover:text-[var(--ps-text)]'
+                    }`}
+                  >
+                    <TopNavIcon kind="organizer" active={isOrganizerTabActive} />
+                    <span className="truncate leading-none">Eventos</span>
+                    {isOrganizerTabActive && (
+                      <span aria-hidden="true" className="pointer-events-none absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[#E10600]" />
+                    )}
+                  </button>
+                ) : effectiveRallyMode === 'regularidade' ? (
                   <>
                     <button
                       type="button"
@@ -611,8 +718,8 @@ export default function App() {
                         setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
                         setActiveTab('navegacao');
                       }}
-                      aria-label="Regularidade"
-                      title="Regularidade"
+                      aria-label="Prova de Regularidade"
+                      title="Prova · Regularidade (troca nas Configurações)"
                       className={`relative overflow-hidden min-w-0 flex-1 lg:flex-none inline-flex min-h-[48px] flex-col lg:min-h-[42px] lg:flex-row items-center justify-center gap-1 lg:gap-2 rounded-xl border px-1.5 py-1 sm:px-3.5 lg:px-4 text-[11px] sm:text-xs font-bold tracking-wide transition-colors duration-75 active:scale-[0.98] whitespace-nowrap ${
                         isRegulTabActive
                           ? 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-text)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
@@ -621,8 +728,8 @@ export default function App() {
                     >
                       <TopNavIcon kind="regularity" active={isRegulTabActive} />
                       <span className="inline-flex items-center gap-1 truncate leading-none">
-                        <span className="lg:hidden">Regul.</span>
-                        <span className="hidden lg:inline">Regularidade</span>
+                        <span className="lg:hidden">Prova</span>
+                        <span className="hidden lg:inline">Prova · Regularidade</span>
                         {!isPro && (
                           <span className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[8px] font-black text-[var(--ps-amber)]">
                             PRO
@@ -637,34 +744,6 @@ export default function App() {
                       )}
                     </button>
 
-                    {canAccessOrganizer && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          updateRallyMode('regularidade');
-                          setRequestedRegView({ view: 'regularity_admin', nonce: Date.now() });
-                          setActiveTab('navegacao');
-                        }}
-                        aria-label={isSuperAdmin ? 'Admin' : 'Organizador'}
-                        title={isSuperAdmin ? 'Admin' : 'Organizador'}
-                        className={`relative overflow-hidden min-w-0 flex-1 lg:flex-none inline-flex min-h-[48px] flex-col lg:min-h-[42px] lg:flex-row items-center justify-center gap-1 lg:gap-2 rounded-xl border px-1.5 py-1 sm:px-3.5 lg:px-4 text-[11px] sm:text-xs font-bold tracking-wide transition-colors duration-75 active:scale-[0.98] whitespace-nowrap ${
-                          isOrganizerTabActive
-                            ? 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-text)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                            : 'border-transparent text-[var(--ps-muted)] hover:border-[var(--ps-border)] hover:bg-[var(--ps-surface)]/70 hover:text-[var(--ps-text)]'
-                        }`}
-                      >
-                        <TopNavIcon kind="organizer" active={isOrganizerTabActive} />
-                        <span className="truncate leading-none">
-                          {isSuperAdmin ? 'Admin' : 'Organizador'}
-                        </span>
-                        {isOrganizerTabActive && (
-                          <span
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[#E10600]"
-                          />
-                        )}
-                      </button>
-                    )}
                   </>
                 ) : (
                   <button
@@ -673,8 +752,8 @@ export default function App() {
                       updateRallyMode('velocidade');
                       setActiveTab('velocidade');
                     }}
-                    aria-label="Velocidade"
-                    title="Velocidade"
+                    aria-label="Prova de Velocidade"
+                    title="Prova · Velocidade (troca nas Configurações)"
                     className={`relative overflow-hidden min-w-0 flex-1 lg:flex-none inline-flex min-h-[48px] flex-col lg:min-h-[42px] lg:flex-row items-center justify-center gap-1 lg:gap-2 rounded-xl border px-1.5 py-1 sm:px-3.5 lg:px-4 text-[11px] sm:text-xs font-bold tracking-wide transition-colors duration-75 active:scale-[0.98] whitespace-nowrap ${
                       activeTab === 'velocidade'
                         ? 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-text)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
@@ -682,8 +761,8 @@ export default function App() {
                     }`}
                   >
                     <TopNavIcon kind="velocity" active={activeTab === 'velocidade'} />
-                    <span className="truncate leading-none lg:hidden">Veloc.</span>
-                    <span className="hidden lg:inline">Velocidade</span>
+                    <span className="truncate leading-none lg:hidden">Prova</span>
+                    <span className="hidden lg:inline">Prova · Velocidade</span>
                     {activeTab === 'velocidade' && (
                       <span
                         aria-hidden="true"
@@ -693,6 +772,7 @@ export default function App() {
                   </button>
                 )}
 
+                {effectiveRole === 'competidor' && (
                 <button
                   type="button"
                   onClick={() => setActiveTab('calculadora')}
@@ -714,6 +794,7 @@ export default function App() {
                     />
                   )}
                 </button>
+                )}
 
                 <button
                   type="button"
@@ -842,6 +923,9 @@ export default function App() {
                       }
                     }}
                     hideModalityMenu={effectiveFlavor !== 'admin'}
+                    appRole={effectiveRole}
+                    canAccessOrganizer={canAccessOrganizer}
+                    onSelectAppRole={selectAppRole}
                     onOpenNavigation={() => {
                       if (!allowRegularityModule) return;
                       if (!isPro) {
@@ -980,6 +1064,8 @@ export default function App() {
           }
           setBypassLoginForRegistration(false);
           setVelocityPortalActive(false);
+          setAppRoleState('organizador');
+          try { window.localStorage.setItem(APP_ROLE_STORAGE_KEY, 'organizador'); } catch { /* noop */ }
           updateRallyMode('regularidade');
           setRequestedRegView({ view: 'regularity_admin', nonce: Date.now() });
           setActiveTab('navegacao');

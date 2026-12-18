@@ -99,6 +99,9 @@ export const TULIPA_CATALOG: TulipaCatalogItem[] = [
   { kind: 'fia_stop', label: 'STOP Obrigatório (FIA)', shortLabel: 'STOP', category: 'fia_cba' },
   { kind: 'fia_service_park', label: 'Parque de Apoio / Reagrup.', shortLabel: 'Apoio/Reag.', category: 'fia_cba' },
   { kind: 'fia_zvc', label: 'ZVC · Vel. Controlada', shortLabel: 'ZVC', category: 'fia_cba' },
+  { kind: 'fia_ambulance', label: 'Ambulância', shortLabel: 'Ambulância', category: 'fia_cba' },
+  { kind: 'fia_chicane', label: 'Chicane de Redução', shortLabel: 'Chicane', category: 'fia_cba' },
+  { kind: 'fia_parc_ferme', label: 'Parque Fechado', shortLabel: 'Pq. Fechado', category: 'fia_cba' },
 ];
 
 export const TULIPA_STAMP_CATALOG: TulipaStampCatalogItem[] = [
@@ -201,10 +204,16 @@ export function inferTulipaIconFromRow(row?: Partial<RoadbookTulipa> | null): Tu
   if (row.stageControlKind === 'zvc_start' || row.stageControlKind === 'zvc_end') {
     return 'fia_zvc';
   }
+  if (row.stageControlKind === 'ambulance') return 'fia_ambulance';
+  if (row.stageControlKind === 'chicane') return 'fia_chicane';
+  if (row.stageControlKind === 'parc_ferme') return 'fia_parc_ferme';
   if (row.type === 'N') return 'neutral';
   const txt = (row.notes || '').toUpperCase();
   if (/FLYING\s*FINISH|CHEGADA\s*LAN[CÇ]AD/.test(txt)) return 'fia_flying_finish';
   if (/\bCH\s*\d*[A-Z]?\b|CONTROLE\s*HOR[AÁ]RIO/.test(txt)) return 'fia_ch';
+  if (/AMBUL|MEDICAL|MÉDIC|MEDIC|RESGATE/.test(txt)) return 'fia_ambulance';
+  if (/CHICANE|CHICANA/.test(txt)) return 'fia_chicane';
+  if (/PARQUE\s*FECHADO|PARC\s*FERM/.test(txt)) return 'fia_parc_ferme';
   if (/PARQUE\s*(DE\s*)?APOIO|REAGRUPAMENTO|SERVICE\s*PARK/.test(txt)) return 'fia_service_park';
   if (/\bZVC\b|VELOCIDADE\s*CONTROLADA/.test(txt)) return 'fia_zvc';
   if (/LARGAD|IN[IÍ]CIO/.test(txt)) return 'start';
@@ -1316,6 +1325,52 @@ function renderBaseMainSvg(icon: TulipaIconKind): React.ReactElement {
           </text>
         </>
       );
+    case 'fia_ambulance':
+      return (
+        <>
+          <line x1="15" y1="54" x2="15" y2="12" stroke="#000000" strokeWidth="4" strokeLinecap="round" />
+          <circle cx="15" cy="54" r="3.8" fill="#000000" />
+          {renderArrowTip(15, 10, -90)}
+          <rect x="24" y="13" width="30" height="30" rx="4" fill="#FFFFFF" stroke="#1D4ED8" strokeWidth="2.4" />
+          <rect x="35" y="18" width="8" height="20" fill="#1D4ED8" />
+          <rect x="29" y="24" width="20" height="8" fill="#1D4ED8" />
+          <text x="39" y="53" textAnchor="middle" fontSize="6.8" fontWeight="900" fill="#1D4ED8" fontFamily="monospace">
+            AMBULÂNCIA
+          </text>
+        </>
+      );
+    case 'fia_chicane':
+      return (
+        <>
+          <line x1="15" y1="54" x2="15" y2="12" stroke="#000000" strokeWidth="4" strokeLinecap="round" />
+          <circle cx="15" cy="54" r="3.8" fill="#000000" />
+          {renderArrowTip(15, 10, -90)}
+          <rect x="24" y="13" width="30" height="30" rx="3" fill="#FACC15" stroke="#000000" strokeWidth="2.2" />
+          <path d="M30 38 L39 28 L48 38" fill="none" stroke="#000000" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M30 28 L39 18 L48 28" fill="none" stroke="#000000" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+          <text x="39" y="53" textAnchor="middle" fontSize="7.2" fontWeight="900" fill="#854D0E" fontFamily="monospace">
+            CHICANE
+          </text>
+        </>
+      );
+    case 'fia_parc_ferme':
+      return (
+        <>
+          <line x1="15" y1="54" x2="15" y2="12" stroke="#000000" strokeWidth="4" strokeLinecap="round" />
+          <circle cx="15" cy="54" r="3.8" fill="#000000" />
+          {renderArrowTip(15, 10, -90)}
+          <rect x="24" y="13" width="30" height="32" rx="4" fill="#111827" stroke="#000000" strokeWidth="2" />
+          <text x="39" y="30" textAnchor="middle" fontSize="12" fontWeight="900" fill="#FACC15" fontFamily="monospace">
+            PF
+          </text>
+          <text x="39" y="41" textAnchor="middle" fontSize="6.4" fontWeight="900" fill="#FFFFFF" fontFamily="monospace">
+            FECHADO
+          </text>
+          <text x="39" y="54" textAnchor="middle" fontSize="6.8" fontWeight="900" fill="#111827" fontFamily="monospace">
+            PQ. FECHADO
+          </text>
+        </>
+      );
   }
 }
 
@@ -1671,6 +1726,34 @@ export const FiaControlBadgeIcon: React.FC<{
         <circle cx="16" cy="16" r="12.5" fill="#FFFFFF" stroke="#F97316" strokeWidth="3.5" />
         <text x="16" y="19" textAnchor="middle" fontSize="8.5" fontWeight="900" fill="#111827" fontFamily="monospace">
           ZVC
+        </text>
+      </svg>
+    );
+  }
+  if (kind === 'ambulance') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" className="shrink-0">
+        <rect x="3" y="3" width="26" height="26" rx="4" fill="#FFFFFF" stroke="#1D4ED8" strokeWidth="2.4" />
+        <rect x="13" y="7" width="6" height="18" fill="#1D4ED8" />
+        <rect x="7" y="13" width="18" height="6" fill="#1D4ED8" />
+      </svg>
+    );
+  }
+  if (kind === 'chicane') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" className="shrink-0">
+        <rect x="3" y="3" width="26" height="26" rx="3" fill="#FACC15" stroke="#111827" strokeWidth="2.2" />
+        <path d="M8 22 L16 14 L24 22" fill="none" stroke="#111827" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M8 14 L16 6 L24 14" fill="none" stroke="#111827" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (kind === 'parc_ferme') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" className="shrink-0">
+        <rect x="3" y="4" width="26" height="24" rx="4" fill="#111827" stroke="#111827" strokeWidth="2" />
+        <text x="16" y="20" textAnchor="middle" fontSize="10" fontWeight="900" fill="#FACC15" fontFamily="monospace">
+          PF
         </text>
       </svg>
     );
@@ -3066,6 +3149,9 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           { id: 'zvc_start', label: 'Início ZVC' },
                           { id: 'zvc_end', label: 'Fim ZVC' },
                           { id: 'service_park', label: 'Apoio / Reagr.' },
+                          { id: 'ambulance', label: 'Ambulância' },
+                          { id: 'chicane', label: 'Chicane' },
+                          { id: 'parc_ferme', label: 'Parque Fechado' },
                         ] as const
                       ).map((ctrl) => (
                         <button
@@ -3079,6 +3165,9 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                             else if (ctrl.id === 'stop') setBaseSymbol('fia_stop');
                             else if (ctrl.id === 'service_park') setBaseSymbol('fia_service_park');
                             else if (ctrl.id === 'zvc_start' || ctrl.id === 'zvc_end') setBaseSymbol('fia_zvc');
+                            else if (ctrl.id === 'ambulance') setBaseSymbol('fia_ambulance');
+                            else if (ctrl.id === 'chicane') setBaseSymbol('fia_chicane');
+                            else if (ctrl.id === 'parc_ferme') setBaseSymbol('fia_parc_ferme');
                           }}
                           className={`min-h-[30px] px-1.5 rounded-lg border text-[10px] font-black whitespace-nowrap ${
                             stageControlKind === ctrl.id

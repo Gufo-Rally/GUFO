@@ -23,6 +23,9 @@ const DEVICE_IDENTITY_KEY = 'pitstop_device_identity_v1';
 const DEVICE_IDENTITY_EVENT = 'pitstop:device-identity-updated';
 const DEVICE_LICENSE_CACHE_KEY = 'pitstop_device_license_cache_v1';
 const ADMIN_SESSION_KEY = 'pitstop_supabase_admin_session_v1';
+// Mesma chave usada por rallyEventsStorage para o e-mail do competidor logado.
+// Lida direto daqui para não criar import circular entre os módulos.
+const COMPETITOR_EMAIL_KEY = 'pitstop_competitor_email_v1';
 const ADMIN_SESSION_EVENT = 'pitstop:admin-license-session-updated';
 const APP_VERSION_RESERVED_ID = '__APP_VERSION__';
 const INSTALLED_RELEASE_AT_KEY = 'pitstop_installed_release_published_at_v1';
@@ -40,6 +43,9 @@ export interface DeviceIdentity {
 
 export interface DispositivoRecord {
   device_id: string;
+  /** E-mail vinculado à licença (par ID + e-mail). Ausente enquanto a coluna
+   *  `email` não existir na tabela `dispositivos` (ver docs/sql-dispositivos-email.sql). */
+  email?: string | null;
   pilot_name?: string | null;
   device_model?: string | null;
   app_version?: string | null;
@@ -56,13 +62,19 @@ export interface OfficialAppVersionInfo {
 
 export interface DeviceLicenseCache {
   deviceId: string;
+  /** E-mail vinculado no servidor na última verificação (par ID + e-mail). */
+  email?: string | null;
   allowed: boolean;
   expiresAt: string | null;
   pilotName: string | null;
   verifiedAtMs: number;
 }
 
-export type DeviceBlockReason = 'disabled' | 'expired' | 'offline_expired';
+export type DeviceBlockReason =
+  | 'disabled'
+  | 'expired'
+  | 'offline_expired'
+  | 'email_mismatch';
 
 export interface DeviceLicenseStatus {
   status: 'allowed' | 'blocked';
@@ -71,6 +83,10 @@ export interface DeviceLicenseStatus {
   isAdminBypass?: boolean;
   identity: DeviceIdentity;
   pilotName: string | null;
+  /** E-mail vinculado a este aparelho no cadastro de licenças. */
+  boundEmail?: string | null;
+  /** E-mail do competidor logado neste aparelho, se houver. */
+  loggedEmail?: string | null;
   expiresAt: string | null;
   lastVerifiedAtMs: number | null;
   syncError?: string;
@@ -427,6 +443,7 @@ export function readLicenseCache(): DeviceLicenseCache | null {
     ) {
       return {
         deviceId: parsed.deviceId,
+        email: typeof parsed.email === 'string' ? parsed.email : null,
         allowed: parsed.allowed,
         expiresAt: typeof parsed.expiresAt === 'string' ? parsed.expiresAt : null,
         pilotName: typeof parsed.pilotName === 'string' ? parsed.pilotName : null,
@@ -455,6 +472,38 @@ export function isLicenseExpired(expiresAt: string | null | undefined): boolean 
   return ts < Date.now();
 }
 
+export function normalizeLicenseEmail(
+  raw: string | null | undefined
+): string | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase();
+  return normalized ? normalized : null;
+}
+
+/** E-mail do competidor logado neste aparelho (null se ninguém logou). */
+export function getLoggedCompetitorEmail(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return normalizeLicenseEmail(window.localStorage.getItem(COMPETITOR_EMAIL_KEY));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Licença é o par ID + e-mail: só há conflito quando o cadastro já tem um
+ * e-mail vinculado E há um e-mail logado diferente. Sem e-mail logado ou sem
+ * vínculo, não bloqueia (comportamento atual preservado).
+ */
+export function isEmailMismatch(
+  boundEmail: string | null | undefined,
+  loggedEmail: string | null | undefined
+): boolean {
+  const bound = normalizeLicenseEmail(boundEmail);
+  const logged = normalizeLicenseEmail(loggedEmail);
+  return Boolean(bound && logged && bound !== logged);
+}
+
 export function getCachedLicenseStatusSync(): DeviceLicenseStatus {
   const identity = getOrCreateDeviceIdentitySync();
   const cache = readLicenseCache();
@@ -473,6 +522,20 @@ export function getCachedLicenseStatusSync(): DeviceLicenseStatus {
   }
 
   if (cache && cache.deviceId === identity.deviceId) {
+    const loggedEmail = getLoggedCompetitorEmail();
+    if (isEmailMismatch(cache.email, loggedEmail)) {
+      return {
+        status: 'blocked',
+        reason: 'email_mismatch',
+        offlineGrace: false,
+        identity,
+        pilotName: cache.pilotName,
+        boundEmail: normalizeLicenseEmail(cache.email),
+        loggedEmail,
+        expiresAt: cache.expiresAt,
+        lastVerifiedAtMs: cache.verifiedAtMs,
+      };
+    }
     const expired = isLicenseExpired(cache.expiresAt);
     if (!cache.allowed || expired) {
       return {
@@ -481,6 +544,8 @@ export function getCachedLicenseStatusSync(): DeviceLicenseStatus {
         offlineGrace: false,
         identity,
         pilotName: cache.pilotName,
+        boundEmail: normalizeLicenseEmail(cache.email),
+        loggedEmail,
         expiresAt: cache.expiresAt,
         lastVerifiedAtMs: cache.verifiedAtMs,
       };
@@ -490,6 +555,8 @@ export function getCachedLicenseStatusSync(): DeviceLicenseStatus {
       offlineGrace: true,
       identity,
       pilotName: cache.pilotName,
+      boundEmail: normalizeLicenseEmail(cache.email),
+      loggedEmail,
       expiresAt: cache.expiresAt,
       lastVerifiedAtMs: cache.verifiedAtMs,
     };
@@ -500,6 +567,7 @@ export function getCachedLicenseStatusSync(): DeviceLicenseStatus {
     offlineGrace: true,
     identity,
     pilotName: null,
+    loggedEmail: getLoggedCompetitorEmail(),
     expiresAt: null,
     lastVerifiedAtMs: null,
   };
@@ -527,10 +595,60 @@ async function fetchWithTimeout(
   }
 }
 
+interface SupabaseWriteResult {
+  res: Response;
+  /** true quando a coluna `email` ainda não existe e a escrita foi refeita sem ela. */
+  emailColumnMissing: boolean;
+}
+
+/**
+ * Escrita na tabela `dispositivos` com degradação graciosa: se o corpo leva
+ * `email` mas a coluna ainda não foi criada no Supabase (SQL em
+ * docs/sql-dispositivos-email.sql), repete a requisição sem o campo para não
+ * quebrar registro/last_seen/edições enquanto o SQL não é rodado.
+ */
+async function writeDispositivoWithEmailFallback(
+  url: string,
+  method: 'POST' | 'PATCH',
+  body: Record<string, unknown>,
+  extraHeaders: Record<string, string> = {}
+): Promise<SupabaseWriteResult> {
+  const send = (payload: Record<string, unknown>) =>
+    fetchWithTimeout(url, {
+      method,
+      headers: { ...getSupabaseHeaders(), ...extraHeaders },
+      body: JSON.stringify(payload),
+    });
+
+  const res = await send(body);
+  if (res.ok || !('email' in body)) {
+    return { res, emailColumnMissing: false };
+  }
+
+  const errorText = await res.clone().text().catch(() => '');
+  const looksLikeMissingEmailColumn =
+    /email/i.test(errorText) &&
+    /(column|coluna|PGRST204|42703|schema cache|does not exist|não existe)/i.test(
+      errorText
+    );
+  if (!looksLikeMissingEmailColumn) {
+    return { res, emailColumnMissing: false };
+  }
+
+  const { email: _email, ...bodyWithoutEmail } = body;
+  if (Object.keys(bodyWithoutEmail).length === 0) {
+    // Era só o e-mail: nada a gravar sem a coluna.
+    return { res, emailColumnMissing: true };
+  }
+  const retryRes = await send(bodyWithoutEmail);
+  return { res: retryRes, emailColumnMissing: true };
+}
+
 export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
   const identity = await getOrCreateDeviceIdentity();
   const cache = readLicenseCache();
   const adminLogged = isDeviceAdminLoggedIn();
+  const loggedEmail = getLoggedCompetitorEmail();
   const nowIso = new Date().toISOString();
   const encodedId = encodeURIComponent(identity.deviceId);
   const queryUrl = `${SUPABASE_URL}/rest/v1/dispositivos?device_id=eq.${encodedId}&select=*`;
@@ -550,22 +668,23 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
 
     if (!Array.isArray(rows) || rows.length === 0) {
       const trialExpiresAt = new Date(Date.now() + TRIAL_24H_MS).toISOString();
-      const postRes = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/dispositivos`, {
-        method: 'POST',
-        headers: {
-          ...getSupabaseHeaders(),
-          Prefer: 'return=representation',
-        },
-        body: JSON.stringify({
-          device_id: identity.deviceId,
-          pilot_name: DEFAULT_TRIAL_PILOT_NAME,
-          device_model: identity.deviceModel,
-          app_version: identity.appVersion,
-          allowed: true,
-          expires_at: trialExpiresAt,
-          last_seen_at: nowIso,
-        }),
-      });
+      const { res: postRes, emailColumnMissing } =
+        await writeDispositivoWithEmailFallback(
+          `${SUPABASE_URL}/rest/v1/dispositivos`,
+          'POST',
+          {
+            device_id: identity.deviceId,
+            // Já nasce vinculado ao e-mail logado, se houver (par ID + e-mail).
+            ...(loggedEmail ? { email: loggedEmail } : {}),
+            pilot_name: DEFAULT_TRIAL_PILOT_NAME,
+            device_model: identity.deviceModel,
+            app_version: identity.appVersion,
+            allowed: true,
+            expires_at: trialExpiresAt,
+            last_seen_at: nowIso,
+          },
+          { Prefer: 'return=representation' }
+        );
 
       if (!postRes.ok) {
         throw new Error(`HTTP POST ${postRes.status}`);
@@ -583,10 +702,14 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
       const expiresAt =
         created && 'expires_at' in created ? (created.expires_at ?? null) : trialExpiresAt;
       const pilotName = created?.pilot_name ?? DEFAULT_TRIAL_PILOT_NAME;
+      const boundEmail = emailColumnMissing
+        ? null
+        : normalizeLicenseEmail(created?.email ?? loggedEmail);
       const verifiedAtMs = Date.now();
 
       saveLicenseCache({
         deviceId: identity.deviceId,
+        email: boundEmail,
         allowed,
         expiresAt,
         pilotName,
@@ -600,6 +723,8 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
           isAdminBypass: true,
           identity,
           pilotName,
+          boundEmail,
+          loggedEmail,
           expiresAt,
           lastVerifiedAtMs: verifiedAtMs,
         };
@@ -612,6 +737,8 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
           offlineGrace: false,
           identity,
           pilotName,
+          boundEmail,
+          loggedEmail,
           expiresAt,
           lastVerifiedAtMs: verifiedAtMs,
         };
@@ -622,6 +749,8 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
         offlineGrace: false,
         identity,
         pilotName,
+        boundEmail,
+        loggedEmail,
         expiresAt,
         lastVerifiedAtMs: verifiedAtMs,
       };
@@ -631,23 +760,27 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
     const allowed = record.allowed !== false;
     const expiresAt = record.expires_at ?? null;
     const pilotName = record.pilot_name ?? null;
+    const recordEmail = normalizeLicenseEmail(record.email);
+    // Sem vínculo ainda + e-mail logado = vincula agora (primeiro login).
+    // Com vínculo diferente, nunca sobrescreve: bloqueia como email_mismatch.
+    const boundEmail = recordEmail ?? loggedEmail;
+    const emailMismatch = isEmailMismatch(recordEmail, loggedEmail);
     const verifiedAtMs = Date.now();
 
-    fetchWithTimeout(
+    writeDispositivoWithEmailFallback(
       `${SUPABASE_URL}/rest/v1/dispositivos?device_id=eq.${encodedId}`,
+      'PATCH',
       {
-        method: 'PATCH',
-        headers: getSupabaseHeaders(),
-        body: JSON.stringify({
-          last_seen_at: nowIso,
-          device_model: identity.deviceModel,
-          app_version: identity.appVersion,
-        }),
+        last_seen_at: nowIso,
+        device_model: identity.deviceModel,
+        app_version: identity.appVersion,
+        ...(!recordEmail && loggedEmail ? { email: loggedEmail } : {}),
       }
     ).catch(() => {});
 
     saveLicenseCache({
       deviceId: identity.deviceId,
+      email: boundEmail,
       allowed,
       expiresAt,
       pilotName,
@@ -661,6 +794,22 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
         isAdminBypass: true,
         identity,
         pilotName,
+        boundEmail,
+        loggedEmail,
+        expiresAt,
+        lastVerifiedAtMs: verifiedAtMs,
+      };
+    }
+
+    if (emailMismatch) {
+      return {
+        status: 'blocked',
+        reason: 'email_mismatch',
+        offlineGrace: false,
+        identity,
+        pilotName,
+        boundEmail: recordEmail,
+        loggedEmail,
         expiresAt,
         lastVerifiedAtMs: verifiedAtMs,
       };
@@ -673,6 +822,8 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
         offlineGrace: false,
         identity,
         pilotName,
+        boundEmail,
+        loggedEmail,
         expiresAt,
         lastVerifiedAtMs: verifiedAtMs,
       };
@@ -683,6 +834,8 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
       offlineGrace: false,
       identity,
       pilotName,
+      boundEmail,
+      loggedEmail,
       expiresAt,
       lastVerifiedAtMs: verifiedAtMs,
     };
@@ -703,6 +856,21 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
     }
 
     if (cache && cache.deviceId === identity.deviceId) {
+      const boundEmail = normalizeLicenseEmail(cache.email);
+      if (isEmailMismatch(boundEmail, loggedEmail)) {
+        return {
+          status: 'blocked',
+          reason: 'email_mismatch',
+          offlineGrace: false,
+          identity,
+          pilotName: cache.pilotName,
+          boundEmail,
+          loggedEmail,
+          expiresAt: cache.expiresAt,
+          lastVerifiedAtMs: cache.verifiedAtMs,
+          syncError,
+        };
+      }
       const expired = isLicenseExpired(cache.expiresAt);
       if (!cache.allowed || expired) {
         return {
@@ -711,6 +879,8 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
           offlineGrace: false,
           identity,
           pilotName: cache.pilotName,
+          boundEmail,
+          loggedEmail,
           expiresAt: cache.expiresAt,
           lastVerifiedAtMs: cache.verifiedAtMs,
           syncError,
@@ -724,6 +894,8 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
           offlineGrace: true,
           identity,
           pilotName: cache.pilotName,
+          boundEmail,
+          loggedEmail,
           expiresAt: cache.expiresAt,
           lastVerifiedAtMs: cache.verifiedAtMs,
           syncError,
@@ -736,6 +908,8 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
         offlineGrace: false,
         identity,
         pilotName: cache.pilotName,
+        boundEmail,
+        loggedEmail,
         expiresAt: cache.expiresAt,
         lastVerifiedAtMs: cache.verifiedAtMs,
         syncError,
@@ -747,6 +921,7 @@ export async function verifyDeviceLicense(): Promise<DeviceLicenseStatus> {
       offlineGrace: true,
       identity,
       pilotName: null,
+      loggedEmail,
       expiresAt: null,
       lastVerifiedAtMs: null,
       syncError,
@@ -774,32 +949,50 @@ export async function fetchAllDispositivos(): Promise<DispositivoRecord[]> {
 
 export async function updateDispositivoRecord(
   deviceId: string,
-  patch: Partial<Pick<DispositivoRecord, 'pilot_name' | 'allowed' | 'expires_at'>>
+  patch: Partial<
+    Pick<DispositivoRecord, 'email' | 'pilot_name' | 'allowed' | 'expires_at'>
+  >
 ): Promise<DispositivoRecord> {
   const encodedId = encodeURIComponent(deviceId);
-  const res = await fetchWithTimeout(
+  const normalizedPatch: typeof patch = { ...patch };
+  if ('email' in normalizedPatch) {
+    // Vazio = desvincular o e-mail da licença.
+    normalizedPatch.email = normalizeLicenseEmail(normalizedPatch.email);
+  }
+  const { res, emailColumnMissing } = await writeDispositivoWithEmailFallback(
     `${SUPABASE_URL}/rest/v1/dispositivos?device_id=eq.${encodedId}`,
-    {
-      method: 'PATCH',
-      headers: {
-        ...getSupabaseHeaders(),
-        Prefer: 'return=representation',
-      },
-      body: JSON.stringify(patch),
-    }
+    'PATCH',
+    normalizedPatch as Record<string, unknown>,
+    { Prefer: 'return=representation' }
   );
   if (!res.ok) {
-    throw new Error(`Erro ao atualizar dispositivo (HTTP ${res.status}).`);
+    throw new Error(
+      emailColumnMissing && 'email' in normalizedPatch
+        ? 'A coluna de e-mail ainda não existe no Supabase. Rode o SQL de docs/sql-dispositivos-email.sql uma vez.'
+        : `Erro ao atualizar dispositivo (HTTP ${res.status}).`
+    );
   }
   const rows = (await res.json().catch(() => [])) as DispositivoRecord[];
   const updated: DispositivoRecord =
-    Array.isArray(rows) && rows[0] ? rows[0] : { device_id: deviceId, ...patch };
+    Array.isArray(rows) && rows[0]
+      ? rows[0]
+      : { device_id: deviceId, ...normalizedPatch };
+  if (emailColumnMissing) {
+    // Não fingir que o e-mail gravou: quem chama compara e avisa o admin.
+    delete updated.email;
+  } else if ('email' in normalizedPatch && !('email' in updated)) {
+    updated.email = normalizedPatch.email ?? null;
+  }
 
   const currentIdentity = getOrCreateDeviceIdentitySync();
   if (deviceId === currentIdentity.deviceId) {
     const existingCache = readLicenseCache();
     saveLicenseCache({
       deviceId,
+      email:
+        'email' in updated
+          ? normalizeLicenseEmail(updated.email)
+          : (existingCache?.email ?? null),
       allowed: updated.allowed !== false,
       expiresAt:
         'expires_at' in updated ? (updated.expires_at ?? null) : (existingCache?.expiresAt ?? null),

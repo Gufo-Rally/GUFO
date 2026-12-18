@@ -231,6 +231,10 @@ interface SettingsTabProps {
   deviceLicense?: DeviceLicenseStatus;
   checkingDeviceLicense?: boolean;
   onRecheckDeviceLicense?: () => void;
+  /** Papel atual do app (Competidor x Organizador). */
+  appRole?: 'competidor' | 'organizador';
+  canAccessOrganizer?: boolean;
+  onSelectAppRole?: (role: 'competidor' | 'organizador') => void;
 }
 
 interface BatteryManagerLike extends EventTarget {
@@ -356,6 +360,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   deviceLicense: externalDeviceLicense,
   checkingDeviceLicense: externalCheckingDeviceLicense,
   onRecheckDeviceLicense,
+  appRole = 'competidor',
+  canAccessOrganizer = false,
+  onSelectAppRole,
 }) => {
   const [settings, updateSettings] = useNavSettings();
   const [velEngine, updateVelEngine] = useVelocityEngineConfig();
@@ -2034,7 +2041,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   };
 
   type HubMenuItem = {
-    id: Exclude<SettingsSubMenu, 'hub' | 'account'> | 'switch_module';
+    id: Exclude<SettingsSubMenu, 'hub' | 'account'> | 'switch_module' | 'switch_role';
     artId?: Exclude<SettingsSubMenu, 'hub' | 'account'>;
     accentColor: string;
     title: string;
@@ -2204,8 +2211,26 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       : []),
   ];
 
-  const activeHubItems: HubMenuItem[] =
-    rallyMode === 'regularidade'
+  const roleHubItem: HubMenuItem[] =
+    canAccessOrganizer && onSelectAppRole
+      ? [
+          {
+            id: 'switch_role' as const,
+            artId: 'system' as const,
+            accentColor: '#F59E0B',
+            title: appRole === 'organizador' ? 'MODO ORGANIZADOR' : 'MODO COMPETIDOR',
+            subtitle:
+              appRole === 'organizador'
+                ? 'Toque para correr como Competidor'
+                : 'Toque para organizar como Organizador',
+            badge: appRole === 'organizador' ? 'ORG.' : 'COMP.',
+          },
+        ]
+      : [];
+
+  const activeHubItems: HubMenuItem[] = [
+    ...roleHubItem,
+    ...(rallyMode === 'regularidade'
       ? regularityOnlyHubItems
       : [
           ...((effectiveDeviceLicense.status === 'allowed' || hasAdminAccess) && !hideModalityMenu
@@ -2221,13 +2246,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             : []),
           ...velocityHubItems,
           ...commonSystemItems,
-        ];
+        ]),
+  ];
 
   const renderHubCard = (item: HubMenuItem) => (
     <button
       key={item.id}
       type="button"
       onClick={() => {
+        if (item.id === 'switch_role') {
+          onSelectAppRole?.(appRole === 'organizador' ? 'competidor' : 'organizador');
+          return;
+        }
         if (item.id === 'switch_module') {
           const targetMode: RallyMode =
             rallyMode === 'regularidade' ? 'velocidade' : 'regularidade';

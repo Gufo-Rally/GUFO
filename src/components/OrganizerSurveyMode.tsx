@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
@@ -84,6 +84,8 @@ import {
   calibrationPctToFactor,
   computeExitCapAlongTrack,
   createDefaultStageSections,
+  createStandardStageSectionTemplate,
+  duplicateStageSection,
   enrichTulipasWithRouteCap,
   factorToCalibrationPct,
   formatCapDeg,
@@ -97,6 +99,12 @@ import {
   type StageTrackPoint,
 } from '../utils/stageRoadbook';
 import { backgroundGpsService } from '../services/BackgroundGpsService';
+import { getEventType, getEventTypeFullLabel } from '../utils/eventType';
+import {
+  computeAverageKmh,
+  getStageSectionTotalKm,
+  parseDurationToMinutes,
+} from '../utils/stageItinerary';
 import { playToneBeep } from '../utils/voiceAlertEngine';
 import { StageSectionPanel } from './StageSectionPanel';
 import {
@@ -771,9 +779,8 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   onTestInCockpit,
   onBack,
 }) => {
-  const [creatorMode, setCreatorMode] = useState<RoadbookCreatorMode>(
-    () => event.creatorMode || 'regularidade'
-  );
+  // Tipo travado na criação do evento (legado sem creatorMode = Regularidade).
+  const creatorMode: RoadbookCreatorMode = getEventType(event);
   const isVelocidadeMode = creatorMode === 'velocidade';
 
   const [odometerFactor, setOdometerFactor] = useState<number>(
@@ -883,7 +890,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   const [gpsRunning, setGpsRunning] = useState(false);
   const [odoKm, setOdoKm] = useState(() => {
     const startTulipas =
-      (event.creatorMode || 'regularidade') === 'velocidade'
+      creatorMode === 'velocidade'
         ? event.stageRoadbook?.tulipas
         : event.roadbook?.tulipas;
     const lastT = startTulipas?.[startTulipas.length - 1];
@@ -920,7 +927,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
   // Levantamento em 2 etapas (1. Traçar Rota -> 2. Colocar Tulipas & PCs) com suporte nativo a laços
   const [surveyStageMode, setSurveyStageMode] = useState<'trace_route' | 'place_refs'>(() =>
-    (event.creatorMode === 'velocidade'
+    (creatorMode === 'velocidade'
       ? event.stageRoadbook?.tulipas?.length
       : event.roadbook?.tulipas?.length)
       ? 'place_refs'
@@ -964,6 +971,13 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     ((lat: number, lon: number, anchorIdx: number | null) => void) | null
   >(null);
   const lineMouseDownHandledRef = useRef(0);
+  // Tocar-para-posicionar: controle/referência armado aguardando toque no mapa
+  // (nunca cai no ponto fixo de GPS ao criar no computador).
+  const [pendingPlacementLabel, setPendingPlacementLabel] = useState<string | null>(null);
+  const pendingPlacementRef = useRef<{
+    label: string;
+    run: (coord: { lat: number; lon: number }, anchor: RoutePassageMatch | null) => void;
+  } | null>(null);
 
   // Popover ⚡ PCs Auto & Gerador 🪄 Criar Referências
   const [showAutoPcPopover, setShowAutoPcPopover] = useState(false);
@@ -1216,9 +1230,9 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     });
 
     const initialTrackForBounds =
-      (event.creatorMode || 'regularidade') === 'velocidade' ? stageTrack : officialTrack;
+      creatorMode === 'velocidade' ? stageTrack : officialTrack;
     const initialTulipasForBounds =
-      (event.creatorMode || 'regularidade') === 'velocidade' ? stageTulipas : tulipas;
+      creatorMode === 'velocidade' ? stageTulipas : tulipas;
     const allLatLngs: [number, number][] = [
       ...initialTrackForBounds.map((p) => [p.lat, p.lon] as [number, number]),
       ...initialTulipasForBounds
@@ -1276,45 +1290,6 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     }
   }, [lastCoord, autoFollow]);
 
-  const switchCreatorMode = (nextMode: RoadbookCreatorMode) => {
-    if (nextMode === creatorMode) return;
-    setGpsRunning(false);
-    setRoutePointMenu(null);
-    setTappedCoord(null);
-    setTappedRouteAnchor(null);
-    setSelectedRefId(null);
-    setEditingTulipaIdx(null);
-    setShowComposerModal(false);
-    setShowAutoPcPopover(false);
-    setIsVerifyingRoadbook(false);
-    setRoadbookFilter('all');
-    setCreatorMode(nextMode);
-
-    const targetTrack = nextMode === 'velocidade' ? stageTrack : officialTrack;
-    const targetTulipas = nextMode === 'velocidade' ? stageTulipas : tulipas;
-    const lastKm =
-      targetTrack.length > 0
-        ? targetTrack[targetTrack.length - 1].km
-        : targetTulipas.length > 0
-          ? targetTulipas[targetTulipas.length - 1].totalKm
-          : 0;
-    setOdoKm(lastKm);
-    setSurveyStageMode(targetTulipas.length > 0 ? 'place_refs' : 'trace_route');
-
-    const map = mapRef.current;
-    if (map) {
-      const boundsPts: [number, number][] = [
-        ...targetTrack.map((p) => [p.lat, p.lon] as [number, number]),
-        ...targetTulipas
-          .filter((t) => t.lat && t.lon)
-          .map((t) => [t.lat, t.lon] as [number, number]),
-      ];
-      if (boundsPts.length >= 2) {
-        map.fitBounds(L.latLngBounds(boundsPts), { padding: [36, 36], maxZoom: 17 });
-        setAutoFollow(false);
-      }
-    }
-  };
 
   const handleChangeOdometerFactor = (rawVal: string) => {
     const num = Number(rawVal.replace(',', '.'));
@@ -1492,6 +1467,37 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     if (activeStageSectionId === id) {
       setActiveStageSectionId(fallbackId);
     }
+  };
+
+
+  const handleApplyStandardStageTemplate = () => {
+    const template = createStandardStageSectionTemplate(stageSections);
+    const nextSections = [...stageSections, ...template];
+    const res = recalculateStageRoadbook(stageTulipas, nextSections, stageTrack);
+    setStageSections(res.sections);
+    setStageTulipas(res.tulipas);
+    setActiveStageSectionId(template[1]?.id || template[0].id);
+    setSavedToast('Modelo de seção acrescentado ao final (nada foi apagado).');
+    window.setTimeout(() => setSavedToast(''), 2500);
+  };
+
+  const handleDuplicateStageSection = (sectionId: string) => {
+    const result = duplicateStageSection({
+      sections: stageSections,
+      tulipas: stageTulipas,
+      track: stageTrack,
+      sectionId,
+    });
+    if (!result.newSectionId) return;
+    setStageSections(result.sections);
+    setStageTulipas(result.tulipas);
+    setStageTrack(result.track);
+    setStageAnchors(deriveAnchorsFromTrack(result.track));
+    setActiveStageSectionId(result.newSectionId);
+    setSavedToast(
+      `Bloco duplicado logo depois do original (+${result.shiftKm.toFixed(3)} km nos seguintes). Confira e salve.`
+    );
+    window.setTimeout(() => setSavedToast(''), 3000);
   };
 
   const applyTrackReshapeAndCascade = (
@@ -2460,8 +2466,14 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   ? '#F97316'
                   : t.stageControlKind === 'service_park' || t.stageControlKind === 'regroup'
                     ? '#CA8A04'
-                    : '#2563EB';
-          const fiaTxt = t.stageControlKind === 'flying_finish' ? '#090A0D' : '#FFFFFF';
+                    : t.stageControlKind === 'ambulance'
+                      ? '#1D4ED8'
+                      : t.stageControlKind === 'chicane'
+                        ? '#EAB308'
+                        : t.stageControlKind === 'parc_ferme'
+                          ? '#111827'
+                          : '#2563EB';
+          const fiaTxt = t.stageControlKind === 'flying_finish' || t.stageControlKind === 'chicane' ? '#090A0D' : '#FFFFFF';
           badgeTags.push(
             `<span style="background:${fiaBg};color:${fiaTxt};padding:1px 4px;border-radius:4px;font-size:8px;font-weight:900;border:1px solid #FFFFFF;">${fiaBadge}</span>`
           );
@@ -2485,9 +2497,13 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
             ? '#EAB308'
             : t.stageControlKind === 'zvc_start' || t.stageControlKind === 'zvc_end'
               ? '#F97316'
-              : t.stageControlKind === 'ch'
+              : t.stageControlKind === 'ch' || t.stageControlKind === 'ambulance'
                 ? '#2563EB'
-                : getStageBlockColorHex(t.stageBlockKind)
+                : t.stageControlKind === 'chicane'
+                  ? '#EAB308'
+                  : t.stageControlKind === 'parc_ferme'
+                    ? '#111827'
+                    : getStageBlockColorHex(t.stageBlockKind)
         : pcInfo
           ? '#DC2626'
           : t.type === 'N'
@@ -2683,7 +2699,53 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
   const activeInsertCoord = tapMapToPlace && tappedCoord ? tappedCoord : lastCoord;
 
+  const cancelPendingPlacement = () => {
+    pendingPlacementRef.current = null;
+    setPendingPlacementLabel(null);
+  };
+
+  const armPlacement = (
+    label: string,
+    run: (coord: { lat: number; lon: number }, anchor: RoutePassageMatch | null) => void
+  ) => {
+    if (gpsRunning) {
+      // Em campo, com GPS rodando, insere na posição atual do carro.
+      run(lastCoord, null);
+      return;
+    }
+    pendingPlacementRef.current = { label, run };
+    setPendingPlacementLabel(label);
+    setSurveyStageMode('place_refs');
+    setMobilePane('map');
+    setRoutePointMenu(null);
+    setTappedCoord(null);
+    setTappedRouteAnchor(null);
+    setSavedToast(`Toque no mapa onde quer colocar: ${label}`);
+    window.setTimeout(() => setSavedToast(''), 3500);
+  };
+
+  const tryPlacePendingAt = (lat: number, lon: number): boolean => {
+    const pending = pendingPlacementRef.current;
+    if (!pending) return false;
+    const baseTrack = getBaseTrackForEdit();
+    let anchor: RoutePassageMatch | null = null;
+    if (baseTrack.length >= 2) {
+      const passages = findAllRoutePassagesNearPoint(baseTrack, lat, lon, 75);
+      if (passages.length > 0) {
+        anchor = passages[0];
+      } else {
+        const proj = projectPointOntoTrack(baseTrack, lat, lon);
+        if (proj && proj.distM <= 140) anchor = { ...proj, passNumber: 1 };
+      }
+    }
+    const coord = anchor ? { lat: anchor.projLat, lon: anchor.projLon } : { lat, lon };
+    cancelPendingPlacement();
+    pending.run(coord, anchor);
+    return true;
+  };
+
   const openPlaceRefMenuAt = (lat: number, lon: number, anchorIdx: number | null) => {
+    if (tryPlacePendingAt(lat, lon)) return;
     const baseTrack = getBaseTrackForEdit();
     let passages: RoutePassageMatch[] = [];
     if (baseTrack.length >= 2) {
@@ -2720,6 +2782,10 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
   // Handler atualizado por renderização para cliques no mapa nos modos 1 (Traçar Rota) e 2 (Colocar Tulipas)
   handleMapClickRef.current = (lat: number, lon: number) => {
+    if (pendingPlacementRef.current && !gpsRunning) {
+      tryPlacePendingAt(lat, lon);
+      return;
+    }
     if (surveyStageMode === 'trace_route' && !gpsRunning) {
       // MODO 1: Traçar Rota adicionando exclusivamente 1 anchorPoint limpo e recalculando sequencialmente via OSRM
       setRoutePointMenu(null);
@@ -3213,17 +3279,24 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       zvc_end: 'fia_zvc',
       service_park: 'fia_service_park',
       regroup: 'fia_service_park',
+      ambulance: 'fia_ambulance',
+      chicane: 'fia_chicane',
+      parc_ferme: 'fia_parc_ferme',
     };
     const chLabel = controlKind === 'ch' ? activeStageSection?.chCode || 'CH' : undefined;
     const zvcSpeed =
       controlKind === 'zvc_start' ? activeStageSection?.maxSpeedZvcKmh || 40 : undefined;
     const badge = getStageControlBadgeLabel(controlKind, chLabel, zvcSpeed) || 'Controle FIA';
-    insertQuickTulipa(iconMap[controlKind], undefined, undefined, {
-      notes: badge,
-      stageControlKind: controlKind,
-      chLabel,
-      maxSpeedZvcKmh: zvcSpeed,
-      resetsOdometer: controlKind === 'ss_start',
+    armPlacement(badge, (coord, anchor) => {
+      insertQuickTulipa(iconMap[controlKind], undefined, undefined, {
+        notes: badge,
+        stageControlKind: controlKind,
+        chLabel,
+        maxSpeedZvcKmh: zvcSpeed,
+        resetsOdometer: controlKind === 'ss_start',
+        coordOverride: coord,
+        anchorOverride: anchor,
+      });
     });
   };
 
@@ -3519,11 +3592,76 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     }
   };
 
+  // Auto-save contínuo: 1,5s após qualquer modificação + backup a cada 15s.
+  // Não salva o estado inicial sem modificação e não entra em loop: o
+  // fingerprint é do estado local editável, que o salvamento não altera.
+  const [autoSaveState, setAutoSaveState] = useState<'idle' | 'dirty' | 'saving' | 'saved'>('idle');
+  const editableFingerprint = useMemo(
+    () =>
+      JSON.stringify({
+        eventName, eventDate, eventLocation, odometerFactor, speedMode,
+        tulipas, officialTrack, officialAnchors,
+        stageSections, stageTrack, stageAnchors, stageTulipas, teams,
+      }),
+    [
+      eventName, eventDate, eventLocation, odometerFactor, speedMode,
+      tulipas, officialTrack, officialAnchors,
+      stageSections, stageTrack, stageAnchors, stageTulipas, teams,
+    ]
+  );
+  const lastSavedFingerprintRef = useRef<string | null>(null);
+  const autoSavingRef = useRef(false);
+  const buildUpdatedEventRef = useRef(buildUpdatedEvent);
+  buildUpdatedEventRef.current = buildUpdatedEvent;
+  const onSaveEventRef = useRef(onSaveEvent);
+  onSaveEventRef.current = onSaveEvent;
+  const fingerprintRef = useRef(editableFingerprint);
+  fingerprintRef.current = editableFingerprint;
+
+  const runAutoSave = useCallback(async () => {
+    const fingerprint = fingerprintRef.current;
+    if (lastSavedFingerprintRef.current === null) {
+      lastSavedFingerprintRef.current = fingerprint;
+      return;
+    }
+    if (fingerprint === lastSavedFingerprintRef.current || autoSavingRef.current) return;
+    autoSavingRef.current = true;
+    setAutoSaveState('saving');
+    try {
+      await onSaveEventRef.current(buildUpdatedEventRef.current());
+      lastSavedFingerprintRef.current = fingerprint;
+      setAutoSaveState(fingerprintRef.current === fingerprint ? 'saved' : 'dirty');
+    } catch {
+      setAutoSaveState('dirty');
+    } finally {
+      autoSavingRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (lastSavedFingerprintRef.current === null) {
+      lastSavedFingerprintRef.current = editableFingerprint;
+      return;
+    }
+    if (editableFingerprint === lastSavedFingerprintRef.current) return;
+    setAutoSaveState('dirty');
+    const timer = window.setTimeout(() => void runAutoSave(), 1500);
+    return () => window.clearTimeout(timer);
+  }, [editableFingerprint, runAutoSave]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => void runAutoSave(), 15000);
+    return () => window.clearInterval(timer);
+  }, [runAutoSave]);
+
   const handleSave = async () => {
     setSaving(true);
+    setAutoSaveState('saving');
     try {
       const updated = buildUpdatedEvent();
       await onSaveEvent(updated);
+      lastSavedFingerprintRef.current = fingerprintRef.current;
+      setAutoSaveState('saved');
       setSavedToast('Evento, mapa, planilha, PCs e duplas salvos!');
       window.setTimeout(() => setSavedToast(''), 2500);
     } finally {
@@ -3689,6 +3827,24 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                 {isVerifyingRoadbook ? 'Sair Conferência' : 'Conferir Planilha'}
               </button>
             )}
+            <span
+              className={`text-[10px] font-black uppercase whitespace-nowrap ${
+                autoSaveState === 'saved'
+                  ? 'text-emerald-400'
+                  : autoSaveState === 'idle'
+                    ? 'text-[var(--text-secondary)]'
+                    : 'text-amber-300'
+              }`}
+              title="Auto-save: salva 1,5s após cada alteração (backup a cada 15s)"
+            >
+              {autoSaveState === 'saving'
+                ? 'Salvando...'
+                : autoSaveState === 'dirty'
+                  ? 'Alterações...'
+                  : autoSaveState === 'saved'
+                    ? '✓ Salvo auto'
+                    : 'Auto-save ativo'}
+            </span>
             <button
               type="button"
               disabled={saving}
@@ -3708,41 +3864,34 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         </div>
       </div>
 
-      {/* Seletor Isolado de Modalidade em Abas Opostas (Regularidade TSD vs Velocidade CBA/FIA) */}
+      {/* Tipo travado na criação do evento + guia rápido do criador de velocidade */}
       <div className="shrink-0 px-3 py-1.5 bg-[var(--bg-app)] border-b border-[var(--border-color)]">
-        <div className="mx-auto w-full max-w-7xl grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => switchCreatorMode('regularidade')}
-            className={`min-h-[38px] px-3 rounded-xl text-[11px] font-black uppercase tracking-wider border flex items-center justify-center gap-2 transition whitespace-nowrap ${
-              !isVelocidadeMode
-                ? 'bg-amber-400 text-zinc-950 border-amber-300 shadow-sm'
-                : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                !isVelocidadeMode ? 'bg-zinc-950' : 'bg-amber-400/60'
-              }`}
-            />
-            <span className="truncate">Modo Regularidade (TSD Brasil)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchCreatorMode('velocidade')}
-            className={`min-h-[38px] px-3 rounded-xl text-[11px] font-black uppercase tracking-wider border flex items-center justify-center gap-2 transition whitespace-nowrap ${
+        <div className="mx-auto w-full max-w-7xl flex flex-wrap items-center gap-2">
+          <span
+            className={`min-h-[32px] px-3 rounded-xl text-[11px] font-black uppercase tracking-wider border flex items-center gap-2 whitespace-nowrap ${
               isVelocidadeMode
-                ? 'bg-[#DC2626] text-white border-red-400 shadow-sm'
-                : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]'
+                ? 'bg-[#DC2626] text-white border-red-400'
+                : 'bg-amber-400 text-zinc-950 border-amber-300'
             }`}
+            title="O tipo é definido na criação do evento e não muda no levantamento"
           >
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                isVelocidadeMode ? 'bg-white' : 'bg-red-500/70'
-              }`}
-            />
-            <span className="truncate">Modo Velocidade (Stage & Road · CBA / FIA)</span>
-          </button>
+            <span className={`w-2 h-2 rounded-full shrink-0 ${isVelocidadeMode ? 'bg-white' : 'bg-zinc-950'}`} />
+            {getEventTypeFullLabel(creatorMode)} · tipo travado
+          </span>
+          {isVelocidadeMode && (
+            <div className="flex flex-wrap items-center gap-1 text-[10px] font-black uppercase tracking-wide text-[var(--text-secondary)]">
+              {['1 Blocos', '2 Traçado', '3 Controles', '4 Conferência', '5 Documentos'].map(
+                (step, idx) => (
+                  <span key={step} className="flex items-center gap-1">
+                    {idx > 0 && <span aria-hidden="true">→</span>}
+                    <span className="px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] whitespace-nowrap">
+                      {step}
+                    </span>
+                  </span>
+                )
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -3940,6 +4089,22 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               }`}
             >
               <div ref={mapContainerRef} className="absolute inset-0 z-0 bg-[var(--bg-app)]" />
+
+              {pendingPlacementLabel && (
+                <div className="absolute left-1/2 top-3 z-40 flex -translate-x-1/2 items-center gap-2 rounded-2xl border border-amber-300/60 bg-amber-400 px-3 py-2 shadow-2xl">
+                  <MapPin className="h-4 w-4 shrink-0 text-zinc-950" />
+                  <span className="whitespace-nowrap text-xs font-black uppercase text-zinc-950">
+                    Toque no mapa: {pendingPlacementLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={cancelPendingPlacement}
+                    className="rounded-lg bg-zinc-950/85 px-2 py-1 text-[10px] font-black uppercase text-white"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              )}
 
               {/* HUD Superior do Mapa */}
               <div className="relative z-10 p-2 pointer-events-none space-y-1.5">
@@ -4310,11 +4475,14 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                           <div className="grid grid-cols-2 gap-1">
                             {(
                               [
-                                { kind: 'ch', label: '+ CH', icon: 'fia_ch', cls: 'bg-sky-600/25 border-sky-400/50 text-sky-200' },
-                                { kind: 'ss_start', label: '+ Largada SS', icon: 'fia_ss_start', cls: 'bg-red-600/25 border-red-400/50 text-rose-200' },
-                                { kind: 'flying_finish', label: '+ Cheg. Lanç.', icon: 'fia_flying_finish', cls: 'bg-yellow-500/25 border-yellow-400/50 text-yellow-200' },
-                                { kind: 'stop', label: '+ STOP', icon: 'fia_stop', cls: 'bg-rose-600/25 border-rose-400/50 text-rose-200' },
-                              ] as Array<{ kind: StageControlKind; label: string; icon: TulipaIconKind; cls: string }>
+                                { kind: 'ch', help: 'CH = Controle Horário: apresentar o cartão na hora ideal; atraso/adianto penaliza.', label: '+ CH', icon: 'fia_ch', cls: 'bg-sky-600/25 border-sky-400/50 text-sky-200' },
+                                { kind: 'ss_start', help: 'Largada SS: início da especial cronometrada.', label: '+ Largada SS', icon: 'fia_ss_start', cls: 'bg-red-600/25 border-red-400/50 text-rose-200' },
+                                { kind: 'flying_finish', help: 'Chegada Lançada: fim da cronometragem, sem parar; depois vem o STOP.', label: '+ Cheg. Lanç.', icon: 'fia_flying_finish', cls: 'bg-yellow-500/25 border-yellow-400/50 text-yellow-200' },
+                                { kind: 'stop', help: 'STOP: parada após a chegada para entregar o tempo/cartão.', label: '+ STOP', icon: 'fia_stop', cls: 'bg-rose-600/25 border-rose-400/50 text-rose-200' },
+                                { kind: 'ambulance', help: 'Ambulância: ponto de resgate após a largada.', label: '+ Ambulância', icon: 'fia_ambulance', cls: 'bg-blue-600/25 border-blue-400/50 text-blue-200' },
+                                { kind: 'chicane', help: 'Chicane: redutor de velocidade antes do STOP/controle.', label: '+ Chicane', icon: 'fia_chicane', cls: 'bg-yellow-500/25 border-yellow-400/50 text-yellow-200' },
+                                { kind: 'parc_ferme', help: 'Parque Fechado: carros guardados sem assistência.', label: '+ Pq. Fechado', icon: 'fia_parc_ferme', cls: 'bg-zinc-700/40 border-zinc-500/60 text-zinc-100' },
+                              ] as Array<{ kind: StageControlKind; label: string; icon: TulipaIconKind; cls: string; help: string }>
                             ).map((ctrl) => (
                               <button
                                 key={ctrl.kind}
@@ -4336,6 +4504,8 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                                     coordOverride: targetCoord,
                                   });
                                 }}
+                                title={ctrl.help}
+                                aria-label={ctrl.help}
                                 className={`min-h-[32px] px-2 rounded-xl border text-[10px] font-black uppercase flex items-center justify-center ${ctrl.cls}`}
                               >
                                 {ctrl.label}
@@ -4560,6 +4730,17 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   onUpdateSection={handleUpdateStageSection}
                   onDeleteSection={handleDeleteStageSection}
                   onQuickInsertControl={handleQuickInsertStageControl}
+                  onApplyStandardTemplate={handleApplyStandardStageTemplate}
+                  onDuplicateSection={handleDuplicateStageSection}
+                  activeSectionAverageKmh={
+                    activeStageSection
+                      ? computeAverageKmh(
+                          getStageSectionTotalKm(activeStageSection, stageTulipas, stageTrack),
+                          parseDurationToMinutes(activeStageSection.timeAllowedStr) ??
+                            parseDurationToMinutes(activeStageSection.idealDurationStr)
+                        )
+                      : null
+                  }
                   validationIssues={stageValidationIssues}
                   totalEtapaKm={
                     stageTrack.length > 0
@@ -5545,7 +5726,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
             }
             window.setTimeout(() => setSavedToast(''), 1800);
           } else {
-            insertQuickTulipa(res.tulipaIcon, res.customTulipaSvg, res.tulipaComposition, {
+            const insertMeta = {
               notes: res.notes,
               type: res.type,
               avgSpeedKmh: res.avgSpeedKmh,
@@ -5574,7 +5755,24 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               chLabel: res.chLabel,
               maxSpeedZvcKmh: res.maxSpeedZvcKmh,
               totalKmOverride: cursorProjection?.isMidRouteInsertion ? undefined : res.totalKm,
-            });
+            };
+            if (!tappedCoord && !gpsRunning) {
+              // Sem ponto tocado no mapa: não cair no GPS fixo; aguardar toque.
+              const label =
+                res.notes?.trim() ||
+                getStageControlBadgeLabel(res.stageControlKind, res.chLabel, res.maxSpeedZvcKmh) ||
+                'Referência';
+              armPlacement(label, (coord, anchor) => {
+                insertQuickTulipa(res.tulipaIcon, res.customTulipaSvg, res.tulipaComposition, {
+                  ...insertMeta,
+                  totalKmOverride: undefined,
+                  coordOverride: coord,
+                  anchorOverride: anchor,
+                });
+              });
+            } else {
+              insertQuickTulipa(res.tulipaIcon, res.customTulipaSvg, res.tulipaComposition, insertMeta);
+            }
           }
           setShowComposerModal(false);
           setEditingTulipaIdx(null);

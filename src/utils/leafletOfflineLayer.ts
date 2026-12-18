@@ -74,5 +74,9 @@ export function createPitStopOfflineTileLayer(
     tileSize: 256,
     keepBuffer: 3,
     updateWhenZooming: false,
+    attribution:
+      layerKind === 'streets'
+        ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        : 'Esri, Maxar, Earthstar Geographics',
   });
 }

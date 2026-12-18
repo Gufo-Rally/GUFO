@@ -1,28 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Flag, Mail, UserPlus } from 'lucide-react';
+import { ArrowRight, Mail, UserPlus } from 'lucide-react';
 import { APP_VERSION } from '../version';
 import { normalizeEmail } from '../utils/rallyEventsStorage';
 import { GufoWordmark } from './GufoWordmark';
 
 interface GufoLoginScreenProps {
   deviceId: string;
-  canAccessVelocity: boolean;
-  checkingLicense?: boolean;
   initialEmail?: string;
   onEnterRegularity: (email: string) => void;
   onOpenRegistration: (prefillEmail?: string) => void;
-  onEnterVelocity: () => void;
   onOpenSuperAdminLogin: () => void;
 }
 
 export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
   deviceId,
-  canAccessVelocity,
-  checkingLicense = false,
   initialEmail = '',
   onEnterRegularity,
   onOpenRegistration,
-  onEnterVelocity,
   onOpenSuperAdminLogin,
 }) => {
   const [email, setEmail] = useState(initialEmail);
@@ -30,7 +24,33 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
   const secretTapCountRef = useRef(0);
   const secretTapTimerRef = useRef<number | null>(null);
 
-  const mascotSrc = `${import.meta.env.BASE_URL}assets/gufo-mascot.png`;
+  const videoSrc = `${import.meta.env.BASE_URL}assets/gufo-login.mp4`;
+  const posterSrc = `${import.meta.env.BASE_URL}assets/gufo-login-poster.jpg`;
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [reducedMotion] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  );
+
+  // Som só pode tocar após interação: na primeira, desmuta e reinicia
+  // para ouvir a frase do GUFO desde o começo. Uma vez só.
+  useEffect(() => {
+    if (reducedMotion) return;
+    const unlock = () => {
+      const v = videoRef.current;
+      if (!v) return;
+      v.muted = false;
+      v.currentTime = 0;
+      void v.play().catch(() => undefined);
+    };
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, [reducedMotion]);
 
   useEffect(() => {
     return () => {
@@ -79,42 +99,44 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
   };
 
   return (
-    <div className="pitstop-home-motorsport-bg relative flex min-h-dvh flex-col justify-between overflow-x-hidden px-4 pt-safe pb-safe text-[var(--ps-text)]">
-      {/* Brilho sutil superior que acompanha a cor de destaque do tema ativo */}
+    <div className="relative flex min-h-dvh flex-col justify-end overflow-hidden bg-black px-4 pt-safe pb-safe text-[var(--ps-text)]">
+      {/* GUFO animado falante em tela cheia, integrado ao fundo (sem quadrado) */}
+      {reducedMotion ? (
+        <img
+          src={posterSrc}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[center_22%]"
+        />
+      ) : (
+        <video
+          ref={videoRef}
+          src={videoSrc}
+          poster={posterSrc}
+          autoPlay
+          muted
+          loop
+          playsInline
+          preload="auto"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[center_22%]"
+        />
+      )}
+      {/* Degradê para preto na parte inferior, atrás dos textos e do card */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-72 opacity-60"
+        className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'radial-gradient(ellipse 70% 60% at 50% 0%, var(--ps-accent-soft), transparent 72%)',
+            'radial-gradient(90% 75% at 50% 34%, transparent 55%, rgba(0,0,0,0.85) 100%), linear-gradient(to bottom, transparent 38%, rgba(0,0,0,0.55) 62%, #000 88%)',
         }}
       />
 
-      {/* Espaçador superior */}
-      <div className="h-4 sm:h-8" aria-hidden="true" />
-
-      {/* Conteúdo Central: Mascote GUFO Fixo em Alta Nitidez + Login Direto */}
+      {/* Conteúdo: logo original logo acima do card de login original */}
       <main className="relative z-10 mx-auto flex w-full max-w-md flex-col items-center py-4">
-        {/* Mascote GUFO recortado sem fundo com brilho ambiental sutil */}
-        <div className="relative flex items-center justify-center">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute h-36 w-36 rounded-full blur-2xl opacity-75 sm:h-44 sm:w-44"
-            style={{
-              background:
-                'radial-gradient(circle, var(--ps-accent-soft) 0%, rgba(255,255,255,0.14) 50%, transparent 74%)',
-            }}
-          />
-          <img
-            src={mascotSrc}
-            alt="Mascote GUFO Rally"
-            draggable={false}
-            className="relative z-10 h-40 w-auto select-none object-contain drop-shadow-[0_14px_26px_rgba(0,0,0,0.38)] sm:h-48"
-          />
-        </div>
-
         {/* Logotipo Tipográfico Emblema Motorsport GUFO RALLY */}
-        <div className="mt-2.5 flex justify-center">
+        <div className="flex justify-center">
           <GufoWordmark variant="hero" align="center" />
         </div>
 
@@ -171,7 +193,7 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
         </form>
       </main>
 
-      {/* Rodapé Discreto: ID do Aparelho no canto + Acesso Velocidade condicional + 5 Cliques Super Admin */}
+      {/* Rodapé Discreto: ID do Aparelho no canto + 5 Cliques Super Admin */}
       <footer className="relative z-10 mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 px-1 py-3">
         <div className="flex flex-wrap items-center gap-2">
           <span
@@ -186,17 +208,6 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
           >
             ID: {deviceId}
           </span>
-          {canAccessVelocity && (
-            <button
-              type="button"
-              disabled={checkingLicense}
-              onClick={onEnterVelocity}
-              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card)]/70 px-2.5 text-[11px] font-bold text-[var(--ps-muted)] transition-colors hover:border-[var(--ps-accent)] hover:text-[var(--ps-text)] disabled:opacity-50"
-            >
-              <Flag className="h-3 w-3 shrink-0 text-[var(--ps-accent)]" />
-              <span>Acessar Módulo Velocidade</span>
-            </button>
-          )}
         </div>
 
         <button

@@ -42,7 +42,7 @@ import type {
   RoadbookTulipa,
   SpeedTier,
 } from '../types/rally';
-import { useAdminLicenseSession } from '../services/deviceLicenseService';
+import { getCachedLicenseStatusSync, useAdminLicenseSession } from '../services/deviceLicenseService';
 import { useAuthSession } from '../utils/authSubscription';
 import { scoreDataloggerAgainstPcs } from '../utils/dataloggerEngine';
 import { subscribeExternalGpsFixes, useExternalGpsBle } from '../utils/externalGpsBle';
@@ -836,6 +836,12 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     () => isAuthorizedOrganizerEmail(competitorEmail, organizers),
     [competitorEmail, organizers]
   );
+  // Admin: e-mail liberado E aparelho autorizado (ID licenciado; a sessão
+  // admin secreta libera o aparelho, evitando lockout do dono).
+  const deviceAuthorizedForAdmin =
+    Boolean(adminSession) || getCachedLicenseStatusSync().status === 'allowed';
+  const canOpenAdmin =
+    (isSuperAdmin || isAuthorizedCreator) && deviceAuthorizedForAdmin;
   const canAuditSelectedEvent = useMemo(() => {
     if (isSuperAdmin) return true;
     if (!isAuthorizedCreator) return false;
@@ -920,7 +926,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     setIsEditingLayout(false);
     setShowMenuDrawer(false);
     if (requestedView.view === 'regularity_admin') {
-      if (isSuperAdmin || isAuthorizedCreator) {
+      if (canOpenAdmin) {
         setScreenMode('regularity_admin');
       } else {
         setScreenMode('pre_start');
@@ -932,7 +938,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
       return;
     }
     setScreenMode('pre_start');
-  }, [requestedView, isSuperAdmin, isAuthorizedCreator]);
+  }, [requestedView, canOpenAdmin]);
 
   // Auto-configura Horário de Largada + Pareamento por Dupla quando identificado por E-mail
   useEffect(() => {
@@ -2834,7 +2840,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
             }
             setScreenMode('organizer_survey');
           }}
-          onOpenRegularityAdmin={() => setScreenMode('regularity_admin')}
+          onOpenRegularityAdmin={() => { if (canOpenAdmin) setScreenMode('regularity_admin'); }}
           onCreateOrganizerEvent={async (name, date, location) => {
             const nowIso = new Date().toISOString();
             const newId = `evt_${Date.now()}`;
@@ -2873,7 +2879,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     );
   }
 
-  if (screenMode === 'regularity_admin' && (isSuperAdmin || isAuthorizedCreator)) {
+  if (screenMode === 'regularity_admin' && canOpenAdmin) {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-color)]">
         <RegularityAdminPanel

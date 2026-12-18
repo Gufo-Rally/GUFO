@@ -187,6 +187,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
   const [expandedDeviceId, setExpandedDeviceId] = useState<string | null>(null);
   const [editingNames, setEditingNames] = useState<Record<string, string>>({});
+  const [editingEmails, setEditingEmails] = useState<Record<string, string>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [panelFeedback, setPanelFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
@@ -486,7 +487,9 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
 
   const handleUpdateDevice = async (
     deviceId: string,
-    patch: Partial<Pick<DispositivoRecord, 'pilot_name' | 'allowed' | 'expires_at'>>,
+    patch: Partial<
+      Pick<DispositivoRecord, 'email' | 'pilot_name' | 'allowed' | 'expires_at'>
+    >,
     successMsg: string
   ) => {
     setBusyDeviceId(deviceId);
@@ -502,10 +505,24 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
           [deviceId]: updated.pilot_name ?? '',
         }));
       }
+      if ('email' in updated) {
+        setEditingEmails((prev) => ({
+          ...prev,
+          [deviceId]: updated.email ?? '',
+        }));
+      }
       if (deviceId === currentIdentity.deviceId) {
         onRecheckDeviceLicense?.();
       }
-      setPanelFeedback({ ok: true, msg: successMsg });
+      if ('email' in patch && !('email' in updated)) {
+        // Coluna ainda não existe no Supabase: o resto gravou, o e-mail não.
+        setPanelFeedback({
+          ok: false,
+          msg: 'E-mail não gravado: a coluna ainda não existe no Supabase. Rode o SQL de docs/sql-dispositivos-email.sql uma vez.',
+        });
+      } else {
+        setPanelFeedback({ ok: true, msg: successMsg });
+      }
     } catch (err) {
       setPanelFeedback({
         ok: false,
@@ -574,7 +591,10 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
       const pName = (d.pilot_name ?? '').toLowerCase();
       const dId = d.device_id.toLowerCase();
       const model = (d.device_model ?? '').toLowerCase();
-      return pName.includes(q) || dId.includes(q) || model.includes(q);
+      const email = (d.email ?? '').toLowerCase();
+      return (
+        pName.includes(q) || dId.includes(q) || model.includes(q) || email.includes(q)
+      );
     });
   }, [devices, deviceSearch, currentIdentity.deviceId]);
 
@@ -878,6 +898,9 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
         return `Liberado · até ${new Date(ms).toLocaleDateString('pt-BR')}`;
       }
       return 'Liberado';
+    }
+    if (deviceLicense.reason === 'email_mismatch') {
+      return 'Bloqueado (e-mail diferente do vinculado)';
     }
     return deviceLicense.reason === 'expired' ? 'Bloqueado (Expirado)' : 'Bloqueado';
   }, [deviceLicense, isUnifiedAdmin]);
@@ -1528,7 +1551,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                   type="text"
                   value={deviceSearch}
                   onChange={(e) => setDeviceSearch(e.target.value)}
-                  placeholder="Buscar piloto, ID de 5 dígitos ou aparelho..."
+                  placeholder="Buscar piloto, e-mail, ID de 5 dígitos ou aparelho..."
                   className="min-h-[38px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] pr-3 pl-9 text-[13px] font-medium text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
                 />
               </div>
@@ -1559,6 +1582,10 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                 const isExpanded = expandedDeviceId === d.device_id;
                 const draftName = editingNames[d.device_id] ?? d.pilot_name ?? '';
                 const nameDirty = draftName.trim() !== (d.pilot_name ?? '').trim();
+                const draftEmail = editingEmails[d.device_id] ?? d.email ?? '';
+                const emailDirty =
+                  draftEmail.trim().toLowerCase() !==
+                  (d.email ?? '').trim().toLowerCase();
                 const shortExp = formatExpirationShortPtBr(d.expires_at);
 
                 let statusDotClass = 'bg-emerald-400';
@@ -1603,6 +1630,16 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                           <span className="opacity-75">
                             {d.app_version || '--'}
                           </span>
+                        </div>
+
+                        <div className="truncate text-xs text-[var(--ps-muted)]">
+                          {d.email?.trim() ? (
+                            <span className="select-all">{d.email.trim()}</span>
+                          ) : (
+                            <span className="italic opacity-75">
+                              sem e-mail vinculado
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -1680,6 +1717,55 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                           >
                             <Save className="h-3.5 w-3.5" />
                             <span>Salvar</span>
+                          </button>
+                        </div>
+
+                        {/* E-mail vinculado à licença (par ID + e-mail) */}
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="email"
+                            value={draftEmail}
+                            onChange={(e) =>
+                              setEditingEmails((prev) => ({
+                                ...prev,
+                                [d.device_id]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleUpdateDevice(
+                                  d.device_id,
+                                  { email: draftEmail.trim() || null },
+                                  draftEmail.trim()
+                                    ? `E-mail vinculado: ${draftEmail.trim().toLowerCase()}.`
+                                    : `E-mail desvinculado do aparelho ${d.device_id}.`
+                                );
+                              }
+                            }}
+                            placeholder="E-mail vinculado (vazio = desvincular)"
+                            className="min-h-[36px] flex-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 text-[13px] font-semibold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={busy || !emailDirty}
+                            onClick={() =>
+                              void handleUpdateDevice(
+                                d.device_id,
+                                { email: draftEmail.trim() || null },
+                                draftEmail.trim()
+                                  ? `E-mail vinculado: ${draftEmail.trim().toLowerCase()}.`
+                                  : `E-mail desvinculado do aparelho ${d.device_id}.`
+                              )
+                            }
+                            className={`inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border px-3 text-xs font-bold transition ${
+                              emailDirty
+                                ? 'border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-text)]'
+                                : 'border-[var(--ps-border)] bg-[var(--ps-card)] text-[var(--ps-muted)] opacity-50'
+                            }`}
+                          >
+                            <Save className="h-3.5 w-3.5" />
+                            <span>Salvar e-mail</span>
                           </button>
                         </div>
 

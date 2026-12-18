@@ -70,16 +70,27 @@ export const DeviceLicenseGateScreen: React.FC<DeviceLicenseGateScreenProps> = (
     }
   };
 
+  const maskEmail = (email?: string | null) => {
+    if (!email) return 'outro e-mail';
+    const [user, domain] = email.split('@');
+    if (!domain) return 'outro e-mail';
+    return `${user.slice(0, 2)}***@${domain}`;
+  };
+
   const reasonDescription =
-    license.reason === 'expired'
-      ? `O período de uso deste aparelho expirou${
-          license.expiresAt
-            ? ` em ${new Date(license.expiresAt).toLocaleDateString('pt-BR')}`
-            : ''
-        }. Envie o ID de 5 dígitos abaixo para liberação.`
-      : license.reason === 'offline_expired'
-        ? 'Este aparelho está há mais de 7 dias sem verificação online. Conecte-se à internet e toque em "Verificar Liberação".'
-        : 'Este aparelho foi bloqueado ou aguarda liberação. Envie o ID de 5 dígitos abaixo para liberar o acesso.';
+    license.reason === 'email_mismatch'
+      ? `Este aparelho está vinculado a ${maskEmail(license.boundEmail)}, mas o login atual é ${
+          license.loggedEmail || 'outro e-mail'
+        }. A licença vale para o par ID + e-mail: entre com o e-mail vinculado ou envie o ID abaixo para o admin trocar o vínculo.`
+      : license.reason === 'expired'
+        ? `O período de uso deste aparelho expirou${
+            license.expiresAt
+              ? ` em ${new Date(license.expiresAt).toLocaleDateString('pt-BR')}`
+              : ''
+          }. Envie o ID de 5 dígitos abaixo para liberação.`
+        : license.reason === 'offline_expired'
+          ? 'Este aparelho está há mais de 7 dias sem verificação online. Conecte-se à internet e toque em "Verificar Liberação".'
+          : 'Este aparelho foi bloqueado ou aguarda liberação. Envie o ID de 5 dígitos abaixo para liberar o acesso.';
 
   return (
     <div className="flex min-h-[100dvh] w-full flex-col items-center justify-center bg-rally-asphalt px-4 py-8 text-[var(--ps-text)]">
@@ -88,7 +99,7 @@ export const DeviceLicenseGateScreen: React.FC<DeviceLicenseGateScreenProps> = (
           <PitStopLogo variant="full" className="h-10 w-auto" />
 
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-red-500/40 bg-red-500/15 text-[#FF2A2A]">
-            {license.reason === 'expired' ? (
+            {license.reason === 'expired' || license.reason === 'email_mismatch' ? (
               <ShieldAlert className="h-6 w-6" />
             ) : (
               <Lock className="h-6 w-6" />
@@ -97,7 +108,9 @@ export const DeviceLicenseGateScreen: React.FC<DeviceLicenseGateScreenProps> = (
 
           <div className="space-y-1.5">
             <h1 className="font-['Barlow_Condensed'] text-2xl font-black tracking-wide text-[var(--ps-text)] uppercase leading-tight">
-              Licença Expirada ou Aguardando Liberação
+              {license.reason === 'email_mismatch'
+                ? 'E-mail Diferente do Vinculado'
+                : 'Licença Expirada ou Aguardando Liberação'}
             </h1>
             <p className="text-xs leading-relaxed text-[var(--ps-muted)]">
               {reasonDescription}

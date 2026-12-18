@@ -40,6 +40,19 @@ import {
   recalculateStageRoadbook,
   type StageTrackPoint,
 } from './stageRoadbook';
+import {
+  buildStageItinerary,
+  buildStageItineraryFromEvent,
+  formatDurationMinutes,
+  type StageItinerary,
+} from './stageItinerary';
+import {
+  computeStageStandings,
+  deriveStageColumns,
+  formatStageTime,
+  formatStageTotalTime,
+} from './stageResults';
+import { isTeamConfirmed } from './rallyEventsStorage';
 
 export interface PitstopEventPackageV1 {
   format: 'pitstop-event-v1';
@@ -444,6 +457,323 @@ function buildObsRenderBlocks(
   return blocks;
 }
 
+function formatCoordinateForPdf(row: RoadbookTulipa): string | null {
+  const hasCoords =
+    Number.isFinite(row.lat) && Number.isFinite(row.lon) && (row.lat !== 0 || row.lon !== 0);
+  const parts: string[] = [];
+  if (hasCoords) {
+    parts.push(
+      `${Math.abs(row.lat).toFixed(6)}° ${row.lat >= 0 ? 'N' : 'S'} · ${Math.abs(row.lon).toFixed(6)}° ${row.lon >= 0 ? 'E' : 'W'}`
+    );
+  }
+  if (typeof row.altitudeM === 'number' && Number.isFinite(row.altitudeM)) {
+    parts.push(`ALT ${Math.round(row.altitudeM)} m`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** Tabela de itinerário reutilizada no PDF próprio e na abertura do livro de bordo. */
+function drawStageItineraryTable(
+  doc: jsPDF,
+  event: RallyEvent,
+  itinerary: StageItinerary,
+  pageFormat: 'a4' | 'a5',
+  startY: number,
+  docTitle: string
+): number {
+  const isA5 = pageFormat === 'a5';
+  const marginX = isA5 ? 8 : 10;
+  const usableW = isA5 ? 132 : 190;
+  const maxPageY = isA5 ? 196 : 282;
+  let curY = startY;
+
+  const ensureSpace = (needed: number) => {
+    if (curY + needed <= maxPageY) return;
+    doc.addPage();
+    curY = drawPitstopDocumentHeader(doc, {
+      docTitle,
+      eventName: event.name,
+      dateStr: event.date,
+      locationStr: event.location,
+      subtitleRight: `Total: ${itinerary.totals.totalKm.toFixed(2)} km`,
+      pageFormat,
+    });
+  };
+
+  ensureSpace(18);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(isA5 ? 9 : 11);
+  doc.setTextColor(18, 18, 22);
+  doc.text('ITINERÁRIO', marginX, curY + 4);
+  doc.setFontSize(isA5 ? 6.8 : 7.8);
+  doc.setTextColor(80, 85, 95);
+  const summaryParts = [
+    `PE ${itinerary.totals.peKm.toFixed(2)} km (${itinerary.totals.pePercent.toFixed(0)}%)`,
+    `Enlace ${itinerary.totals.liaisonKm.toFixed(2)} km (${itinerary.totals.liaisonPercent.toFixed(0)}%)`,
+    `Total ${itinerary.totals.totalKm.toFixed(2)} km`,
+    `${itinerary.waypointCount} referências`,
+  ];
+  if (typeof itinerary.maxLatenessMin === 'number') {
+    summaryParts.push(`Atraso máx. CH ${itinerary.maxLatenessMin} min`);
+  }
+  if (typeof itinerary.fuelRangeKm === 'number' && itinerary.fuelRangeKm > 0) {
+    summaryParts.push(`Autonomia ${itinerary.fuelRangeKm} km`);
+  }
+  doc.text(summaryParts.join(' · ').slice(0, isA5 ? 92 : 132), marginX, curY + 9);
+  curY += 12;
+
+  // TC/Trecho | PE | Enlace | Total | Tempo | Média | 1º Carro
+  const ratios = [0.34, 0.1, 0.11, 0.11, 0.1, 0.13, 0.11];
+  const colW = ratios.map((ratio) => usableW * ratio);
+  const colX: number[] = [];
+  let accX = marginX;
+  colW.forEach((width) => {
+    colX.push(accX);
+    accX += width;
+  });
+  const headers = ['TC / TRECHO', 'PE km', 'ENLACE', 'TOTAL', 'TEMPO', 'MÉDIA', '1º CARRO'];
+  const drawHeader = () => {
+    doc.setFillColor(220, 38, 38);
+    doc.setDrawColor(20, 20, 24);
+    doc.setLineWidth(0.3);
+    doc.rect(marginX, curY, usableW, 6.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isA5 ? 5.8 : 7);
+    doc.setTextColor(255, 255, 255);
+    headers.forEach((header, idx) => {
+      if (idx > 0) doc.line(colX[idx], curY, colX[idx], curY + 6.5);
+      doc.text(header, idx === 0 ? colX[idx] + 2 : colX[idx] + colW[idx] - 2, curY + 4.4, {
+        align: idx === 0 ? 'left' : 'right',
+      });
+    });
+    curY += 6.5;
+  };
+
+  ensureSpace(14);
+  drawHeader();
+  let lastGroup = '';
+  itinerary.rows.forEach((row) => {
+    const group = `${row.dayLabel} · ${row.sectionLabel}`;
+    if (group !== lastGroup) {
+      ensureSpace(12);
+      doc.setFillColor(235, 237, 242);
+      doc.setDrawColor(120, 125, 135);
+      doc.rect(marginX, curY, usableW, 5.5, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(isA5 ? 6.4 : 7.4);
+      doc.setTextColor(18, 18, 22);
+      doc.text(group.toUpperCase(), marginX + 2, curY + 3.9);
+      curY += 5.5;
+      lastGroup = group;
+    }
+    ensureSpace(8);
+    if (curY + 7 > maxPageY) drawHeader();
+    doc.setDrawColor(170, 175, 185);
+    doc.setLineWidth(0.22);
+    doc.rect(marginX, curY, usableW, 7, 'D');
+    for (let c = 1; c < colX.length; c += 1) doc.line(colX[c], curY, colX[c], curY + 7);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isA5 ? 6.2 : 7.4);
+    doc.setTextColor(18, 18, 22);
+    doc.text(`${row.tcLabel} · ${row.name}`.slice(0, isA5 ? 34 : 48), colX[0] + 2, curY + 4.7);
+    doc.setFont('courier', 'bold');
+    const values = [
+      row.peKm.toFixed(2),
+      row.liaisonKm.toFixed(2),
+      row.totalKm.toFixed(2),
+      row.timeAllowedMin !== null ? formatDurationMinutes(row.timeAllowedMin) : '--:--',
+      row.averageKmh !== null ? row.averageKmh.toFixed(2) : '--',
+      row.firstCarTime || '--:--',
+    ];
+    values.forEach((value, idx) => {
+      doc.text(value, colX[idx + 1] + colW[idx + 1] - 2, curY + 4.7, { align: 'right' });
+    });
+    curY += 7;
+  });
+
+  ensureSpace(10);
+  doc.setFillColor(16, 17, 22);
+  doc.rect(marginX, curY, usableW, 7.5, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(isA5 ? 6.6 : 7.8);
+  doc.setTextColor(255, 255, 255);
+  doc.text(
+    `TOTAIS · PE ${itinerary.totals.peKm.toFixed(2)} km · ENLACE ${itinerary.totals.liaisonKm.toFixed(2)} km · TOTAL ${itinerary.totals.totalKm.toFixed(2)} km`,
+    marginX + usableW / 2,
+    curY + 5,
+    { align: 'center' }
+  );
+  curY += 10;
+
+  itinerary.issues.forEach((issue) => {
+    ensureSpace(6);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isA5 ? 6.2 : 7.2);
+    doc.setTextColor(issue.severity === 'error' ? 185 : 146, issue.severity === 'error' ? 28 : 64, 20);
+    const lines = doc.splitTextToSize(
+      `${issue.severity === 'error' ? 'ERRO' : 'AVISO'}: ${issue.message}`,
+      usableW - 4
+    ) as string[];
+    lines.forEach((line) => {
+      ensureSpace(5);
+      doc.text(line, marginX + 2, curY + 3.5);
+      curY += 4.2;
+    });
+  });
+
+  return curY;
+}
+
+export async function exportStageItineraryPdf(
+  event: RallyEvent,
+  options?: { pageFormat?: 'a4' | 'a5' }
+): Promise<void> {
+  await ensureGufoEmblemPng();
+  const pageFormat: 'a4' | 'a5' = options?.pageFormat || 'a4';
+  const itinerary = buildStageItineraryFromEvent(event);
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: pageFormat });
+  const docTitle = `Itinerário Stage & Road (${pageFormat.toUpperCase()})`;
+  const startY = drawPitstopDocumentHeader(doc, {
+    docTitle,
+    eventName: event.name,
+    dateStr: event.date,
+    locationStr: event.location,
+    subtitleRight: `Total: ${itinerary.totals.totalKm.toFixed(2)} km`,
+    pageFormat,
+  });
+  drawStageItineraryTable(doc, event, itinerary, pageFormat, startY, docTitle);
+  stampPageNumbers(doc, new Date().toLocaleString('pt-BR'), pageFormat);
+  const bytes = new Uint8Array(doc.output('arraybuffer'));
+  await saveOrShareGeneratedFile({
+    filename: `itinerario_velocidade_${pageFormat}_${sanitizeFileSlug(event.name)}.pdf`,
+    mimeType: 'application/pdf',
+    data: bytes,
+    shareTitle: `Itinerário Stage & Road — ${event.name}`,
+  });
+}
+
+
+/** PDF Velocidade: tabela completa por categoria (formato Scorpus). */
+export async function exportStageResultsPdf(event: RallyEvent): Promise<void> {
+  const columns = deriveStageColumns(event);
+  const confirmed = (event.teams || []).filter((t) => isTeamConfirmed(t));
+  const standings = computeStageStandings(event, confirmed);
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageW = 297;
+  const pageH = 210;
+  const marginX = 10;
+  const usableW = pageW - marginX * 2;
+  let curY = 14;
+  const ensureSpace = (h: number) => {
+    if (curY + h > pageH - 14) {
+      doc.addPage();
+      curY = 14;
+    }
+  };
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.setTextColor(20, 20, 20);
+  doc.text('Tabela Completa por Categoria - Resultado Oficial', marginX, curY);
+  curY += 6;
+  doc.setFontSize(10);
+  doc.text(`${event.name} - ${event.date}${event.location ? ` - ${event.location}` : ''}`, marginX, curY);
+  curY += 8;
+
+  // Pos | No | Piloto/Nav + cidade | SS.. | Pen | Bonus | Tempo | DifAnt | Dif1
+  const fixedW = 10 + 12 + 62 + 20 + 16 + 24 + 20 + 20;
+  const ssW = Math.max(16, (usableW - fixedW) / Math.max(1, columns.length));
+  const headers = [
+    { label: 'Pos.', w: 10, align: 'left' as const },
+    { label: 'No.', w: 12, align: 'left' as const },
+    { label: 'Piloto / Navegador - Cidade', w: 62, align: 'left' as const },
+    ...columns.map((c) => ({ label: c.label, w: ssW, align: 'right' as const })),
+    { label: 'Penalização', w: 20, align: 'right' as const },
+    { label: 'Bônus', w: 16, align: 'right' as const },
+    { label: 'Tempo', w: 24, align: 'right' as const },
+    { label: 'Dif. Ant', w: 20, align: 'right' as const },
+    { label: 'Dif. 1o', w: 20, align: 'right' as const },
+  ];
+  const drawHeader = () => {
+    ensureSpace(8);
+    doc.setFillColor(24, 24, 27);
+    doc.rect(marginX, curY - 4, usableW, 6.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(255, 255, 255);
+    let x = marginX;
+    headers.forEach((h) => {
+      doc.text(h.label, h.align === 'right' ? x + h.w - 1 : x + 1, curY, { align: h.align });
+      x += h.w;
+    });
+    curY += 6;
+  };
+
+  if (standings.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10);
+    doc.setTextColor(60, 60, 60);
+    doc.text('Nenhuma dupla confirmada / nenhum tempo lançado ainda.', marginX, curY);
+  }
+
+  standings.forEach((group) => {
+    ensureSpace(16);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(185, 28, 28);
+    doc.text(group.category, marginX, curY);
+    curY += 5;
+    drawHeader();
+    group.rows.forEach((row) => {
+      ensureSpace(9);
+      const crew = `${row.team.pilotName} / ${row.team.navigatorName}`;
+      const sub = [row.team.vehicle, row.team.city].filter(Boolean).join(' - ');
+      const cells: Array<{ text: string; bold?: boolean }> = [
+        { text: row.position ? `${row.position}.` : '-', bold: true },
+        { text: `#${row.team.carNumber}`, bold: true },
+        { text: crew },
+        ...row.ssTimesSec.map((t, i) => ({
+          text: row.ssStatus[i] || (t !== null ? formatStageTime(t) : '-'),
+        })),
+        { text: row.penaltySec ? formatStageTotalTime(row.penaltySec) : '-' },
+        { text: row.bonusSec ? formatStageTotalTime(row.bonusSec) : '-' },
+        { text: row.totalSec !== null ? formatStageTotalTime(row.totalSec) : row.status || '-', bold: true },
+        { text: row.diffPrevSec !== null ? `+${formatStageTotalTime(row.diffPrevSec)}` : '-' },
+        { text: row.diffLeaderSec !== null ? `+${formatStageTotalTime(row.diffLeaderSec)}` : '-' },
+      ];
+      let x = marginX;
+      doc.setTextColor(20, 20, 20);
+      cells.forEach((cell, i) => {
+        const h = headers[i];
+        doc.setFont('helvetica', cell.bold ? 'bold' : 'normal');
+        doc.setFontSize(7.5);
+        const text = doc.splitTextToSize(cell.text, h.w - 2)[0] as string;
+        doc.text(text, h.align === 'right' ? x + h.w - 1 : x + 1, curY, { align: h.align });
+        x += h.w;
+      });
+      curY += 3.6;
+      if (sub) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.5);
+        doc.setTextColor(90, 90, 90);
+        doc.text(doc.splitTextToSize(sub, 60)[0] as string, marginX + 23, curY);
+        curY += 3.2;
+      }
+      doc.setDrawColor(220, 220, 220);
+      doc.line(marginX, curY - 1.4, marginX + usableW, curY - 1.4);
+      curY += 1.6;
+    });
+    curY += 4;
+  });
+
+  const bytes = new Uint8Array(doc.output('arraybuffer'));
+  await saveOrShareGeneratedFile({
+    filename: `resultados_velocidade_${sanitizeFileSlug(event.name)}.pdf`,
+    mimeType: 'application/pdf',
+    data: bytes,
+    shareTitle: `Resultados Velocidade - ${event.name}`,
+  });
+}
+
 export async function exportStageRoadbookOfficialPdf(
   event: RallyEvent,
   options?: { pageFormat?: 'a4' | 'a5' }
@@ -462,6 +792,27 @@ export async function exportStageRoadbookOfficialPdf(
   const tulipas = recalculated.tulipas;
   const sectionMap = new Map<string, StageSectionHeader>();
   recalculated.sections.forEach((s) => sectionMap.set(s.id, s));
+  const itinerary = buildStageItinerary({
+    sections: recalculated.sections,
+    tulipas,
+    track: rawTrack,
+    maxLatenessMin: event.stageMaxLatenessMin,
+    fuelRangeKm: event.stageFuelRangeKm,
+  });
+  const itineraryRowBySection = new Map(itinerary.rows.map((row) => [row.sectionId, row]));
+  const sectionEndKm = new Map<string, number>();
+  tulipas.forEach((row) => {
+    if (!row.stageSectionId) return;
+    const current = sectionEndKm.get(row.stageSectionId);
+    if (current === undefined || row.totalKm > current) {
+      sectionEndKm.set(row.stageSectionId, row.totalKm);
+    }
+  });
+  rawTrack.forEach((pt) => {
+    if (!pt.stageSectionId) return;
+    const current = sectionEndKm.get(pt.stageSectionId);
+    if (current === undefined || pt.km > current) sectionEndKm.set(pt.stageSectionId, pt.km);
+  });
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: pageFormat });
   const cache = new Map<string, string>();
@@ -477,7 +828,7 @@ export async function exportStageRoadbookOfficialPdf(
     marginX + colWidths[0] + colWidths[1],
     marginX + colWidths[0] + colWidths[1] + colWidths[2],
   ];
-  const headers = ['KM TOTAL / PARCIAL', 'TULIPA', 'ÍCONES FIA / CAP', 'NOTAS & PERIGOS'];
+  const headers = ['KM TOTAL / PARCIAL / REGRESSIVA', 'TULIPA', 'ÍCONES FIA / CAP', 'NOTAS & PERIGOS'];
 
   const drawTableHeader = (y: number): number => {
     doc.setFillColor(235, 237, 242);
@@ -518,16 +869,29 @@ export async function exportStageRoadbookOfficialPdf(
 
     doc.setFont('courier', 'bold');
     doc.setFontSize(isA5 ? 6.2 : 7.4);
+    const itineraryRow = itineraryRowBySection.get(sec.id);
     doc.text(
-      `1º CARRO ${sec.firstCarIdealTime || '--:--'} · IDEAL ${sec.idealDurationStr || '--:--'} · MAX ${sec.timeAllowedStr || '--:--'} · TRECHO ${(sec.stageDistanceKm ?? 0).toFixed(3)} km`,
+      `1º CARRO ${itineraryRow?.firstCarTime || sec.firstCarIdealTime || '--:--'} · IDEAL ${sec.idealDurationStr || '--:--'} · MAX ${sec.timeAllowedStr || '--:--'} · TRECHO ${(itineraryRow?.totalKm ?? sec.stageDistanceKm ?? 0).toFixed(3)} km${itineraryRow?.averageKmh ? ` · MÉDIA ${itineraryRow.averageKmh.toFixed(2)} km/h` : ''}`,
       marginX + 2.5,
       y + (isA5 ? 9.2 : 10.2)
     );
     return y + bannerH;
   };
 
+  const roadbookDocTitle = `Livro de Bordo CBA/FIA (${pageFormat.toUpperCase()})`;
   let curY = drawPitstopDocumentHeader(doc, {
-    docTitle: `Livro de Bordo CBA/FIA (${pageFormat.toUpperCase()})`,
+    docTitle: roadbookDocTitle,
+    eventName: event.name,
+    dateStr: event.date,
+    locationStr: event.location,
+    subtitleRight: `Etapa Total: ${recalculated.totalKm.toFixed(3)} km`,
+    pageFormat,
+  });
+  // Abertura no padrão da referência: resumo + itinerário antes das tulipas.
+  drawStageItineraryTable(doc, event, itinerary, pageFormat, curY, roadbookDocTitle);
+  doc.addPage();
+  curY = drawPitstopDocumentHeader(doc, {
+    docTitle: roadbookDocTitle,
     eventName: event.name,
     dateStr: event.date,
     locationStr: event.location,
@@ -553,7 +917,11 @@ export async function exportStageRoadbookOfficialPdf(
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(isA5 ? 6.6 : 7.6);
-    const noteText = (row.notes || `REFERÊNCIA #${row.tulipa}`).toUpperCase();
+    const coordinateLine = formatCoordinateForPdf(row);
+    const noteText = [row.notes || `REFERÊNCIA #${row.tulipa}`, coordinateLine]
+      .filter(Boolean)
+      .join('\n')
+      .toUpperCase();
     const noteLines = doc.splitTextToSize(noteText, colWidths[3] - 5) as string[];
     const hasDanger = (row.dangerLevel || 0) > 0;
     const rowH = Math.max(isA5 ? 25 : 33, noteLines.length * (isA5 ? 3.2 : 3.8) + (hasDanger ? 9 : 6));
@@ -597,6 +965,17 @@ export async function exportStageRoadbookOfficialPdf(
     doc.setTextColor(12, 12, 16);
     doc.text((row.displayKm ?? row.totalKm ?? 0).toFixed(3), distX + distW / 2, curY + (isA5 ? 12.2 : 15.5), { align: 'center' });
 
+    const sectionEnd = row.stageSectionId ? sectionEndKm.get(row.stageSectionId) : undefined;
+    if (typeof sectionEnd === 'number') {
+      const remainingKm = Math.max(0, sectionEnd - row.totalKm);
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(isA5 ? 6.4 : 7.4);
+      doc.setTextColor(185, 28, 28);
+      doc.text(`REG ${remainingKm.toFixed(3)}`, distX + distW / 2, curY + (isA5 ? 17.2 : 21.5), {
+        align: 'center',
+      });
+    }
+
     if (row.resetsOdometer) {
       doc.setFillColor(18, 18, 22);
       doc.rect(distX + 2, curY + rowH - 5.8, distW - 4, 4.6, 'F');
@@ -625,9 +1004,14 @@ export async function exportStageRoadbookOfficialPdf(
     const ctrlLabel = getStageControlBadgeLabel(row.stageControlKind, row.chLabel, row.maxSpeedZvcKmh);
     if (ctrlLabel) {
       const isDangerBadge = row.stageControlKind === 'stop' || row.stageControlKind === 'ss_start' || row.stageControlKind === 'ch';
-      const isWarnBadge = row.stageControlKind === 'flying_finish' || row.stageControlKind === 'zvc_start' || row.stageControlKind === 'zvc_end';
+      const isWarnBadge =
+        row.stageControlKind === 'flying_finish' ||
+        row.stageControlKind === 'zvc_start' ||
+        row.stageControlKind === 'zvc_end' ||
+        row.stageControlKind === 'chicane';
       if (isDangerBadge) doc.setFillColor(220, 38, 38);
       else if (isWarnBadge) doc.setFillColor(234, 179, 8);
+      else if (row.stageControlKind === 'parc_ferme') doc.setFillColor(17, 24, 39);
       else doc.setFillColor(29, 78, 216);
       doc.rect(fiaX + 2, curY + 2.5, fiaW - 4, isA5 ? 5.2 : 6.2, 'F');
       doc.setFont('helvetica', 'bold');
@@ -670,6 +1054,43 @@ export async function exportStageRoadbookOfficialPdf(
     }
 
     curY += rowH;
+  }
+
+  // Fechamento: resumo + anotações do competidor.
+  doc.addPage();
+  let notesY = drawPitstopDocumentHeader(doc, {
+    docTitle: roadbookDocTitle,
+    eventName: event.name,
+    dateStr: event.date,
+    locationStr: event.location,
+    subtitleRight: `Total: ${itinerary.totals.totalKm.toFixed(2)} km`,
+    pageFormat,
+  });
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(isA5 ? 10 : 12);
+  doc.setTextColor(18, 18, 22);
+  doc.text('RESUMO E ANOTAÇÕES DO COMPETIDOR', marginX, notesY + 6);
+  doc.setFontSize(isA5 ? 7.4 : 8.6);
+  doc.setTextColor(60, 65, 75);
+  const summaryLines = [
+    `PE ${itinerary.totals.peKm.toFixed(2)} km (${itinerary.totals.pePercent.toFixed(0)}%) · Enlace ${itinerary.totals.liaisonKm.toFixed(2)} km · Total ${itinerary.totals.totalKm.toFixed(2)} km`,
+    `${itinerary.waypointCount} referências/waypoints · ${recalculated.sections.length} blocos`,
+    typeof itinerary.maxLatenessMin === 'number'
+      ? `Atraso máximo por CH: ${itinerary.maxLatenessMin} min`
+      : '',
+    typeof itinerary.fuelRangeKm === 'number' && itinerary.fuelRangeKm > 0
+      ? `Autonomia de combustível informada: ${itinerary.fuelRangeKm} km`
+      : '',
+  ].filter(Boolean);
+  summaryLines.forEach((line, idx) => {
+    doc.text(line, marginX, notesY + 13 + idx * 5);
+  });
+  notesY += 16 + summaryLines.length * 5;
+  doc.setDrawColor(190, 195, 205);
+  doc.setLineWidth(0.25);
+  while (notesY < maxPageY - 4) {
+    doc.line(marginX, notesY, marginX + usableW, notesY);
+    notesY += isA5 ? 8 : 9;
   }
 
   stampPageNumbers(doc, new Date().toLocaleString('pt-BR'), pageFormat);

@@ -222,6 +222,9 @@ export function buildTileUrl(
   if (layer === 'labels') {
     return `https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/${z}/${cy}/${wx}`;
   }
+  // Mapa de ruas original do GUFO: OpenStreetMap direto, sem chave de API.
+  // Provedores gratuitos sem chave (Esri satélite/rótulos, OSM ruas,
+  // Nominatim, Open-Meteo) — não trocar de provedor.
   return `https://tile.openstreetmap.org/${z}/${wx}/${cy}.png`;
 }
 
