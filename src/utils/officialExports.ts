@@ -143,29 +143,82 @@ function loadImageFromSrc(src: string): Promise<HTMLImageElement> {
   });
 }
 
-const GUFO_EMBLEM_SRC = '/assets/aistudio/image_618ce59f_83307130.jpg';
+// Mascote GUFO (mesmo da tela de entrada) + wordmark na fonte do login
+// (Chakra Petch itálica), renderizados em canvas e embutidos no PDF.
+// Caminho com BASE_URL: absoluto '/assets/...' quebrava no GitHub Pages
+// (subpasta /GUFO/) e caía no círculo vermelho de fallback.
+const GUFO_MASCOT_SRC = `${import.meta.env.BASE_URL}assets/gufo-login.png`;
 let cachedGufoEmblemPng: string | null = null;
+let cachedGufoEmblemAspect = 720 / 1003;
+let cachedGufoWordmarkPng: string | null = null;
+let cachedGufoWordmarkAspect = 4.6;
 
 async function ensureGufoEmblemPng(): Promise<string | null> {
+  if (!cachedGufoWordmarkPng) {
+    try {
+      await document.fonts?.load("italic 800 84px 'Chakra Petch'");
+      const probe = document.createElement('canvas').getContext('2d');
+      if (probe) {
+        probe.font = "italic 800 84px 'Chakra Petch', 'Barlow Condensed', sans-serif";
+        const w = Math.ceil(probe.measureText('GUFO Rally').width) + 16;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = 104;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.font = probe.font;
+          ctx.fillStyle = '#ffffff';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('GUFO Rally', 6, 54);
+          cachedGufoWordmarkPng = canvas.toDataURL('image/png');
+          cachedGufoWordmarkAspect = w / 104;
+        }
+      }
+    } catch { /* fallback: texto helvetica */ }
+  }
   if (cachedGufoEmblemPng) return cachedGufoEmblemPng;
   try {
-    const img = await loadImageFromSrc(GUFO_EMBLEM_SRC);
-    const size = 160;
+    const img = await loadImageFromSrc(GUFO_MASCOT_SRC);
+    const h = 320;
+    const w = Math.max(1, Math.round((img.naturalWidth / img.naturalHeight) * h));
     const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
+    canvas.width = w;
+    canvas.height = h;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    ctx.beginPath();
-    ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
-    ctx.closePath();
-    ctx.clip();
-    ctx.drawImage(img, 0, 0, size, size);
+    ctx.drawImage(img, 0, 0, w, h);
     cachedGufoEmblemPng = canvas.toDataURL('image/png');
+    cachedGufoEmblemAspect = w / h;
     return cachedGufoEmblemPng;
   } catch {
     return null;
   }
+}
+
+/** Mascote + "GUFO Rally" na fonte do login. Retorna a largura usada (mm). */
+function drawGufoBrand(doc: jsPDF, x: number, y: number, heightMm: number): number {
+  let used = 0;
+  if (cachedGufoEmblemPng) {
+    try {
+      const w = heightMm * cachedGufoEmblemAspect;
+      doc.addImage(cachedGufoEmblemPng, 'PNG', x, y, w, heightMm);
+      used += w + 2;
+    } catch { /* sem mascote */ }
+  }
+  const wordH = heightMm * 0.42;
+  if (cachedGufoWordmarkPng) {
+    try {
+      const w = wordH * cachedGufoWordmarkAspect;
+      doc.addImage(cachedGufoWordmarkPng, 'PNG', x + used, y + heightMm * 0.08, w, wordH);
+      used += w;
+      return used;
+    } catch { /* fallback texto */ }
+  }
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text('GUFO Rally', x + used, y + heightMm * 0.42);
+  return used + 26;
 }
 
 async function rasterizeTulipaToPngDataUrl(
@@ -294,33 +347,13 @@ function drawPitstopDocumentHeader(
   doc.setFillColor(16, 17, 22);
   doc.rect(marginX, topY, boxW, boxH, 'F');
 
-  // Emblema oficial GUFO (cabeça com capacete e microfone)
-  const emblemSize = isA5 ? 10 : 12.6;
-  if (cachedGufoEmblemPng) {
-    try {
-      doc.addImage(cachedGufoEmblemPng, 'PNG', marginX + 2.5, topY + 1.8, emblemSize, emblemSize);
-    } catch {
-      doc.setFillColor(225, 6, 0);
-      doc.circle(marginX + 7.5, topY + 7.5, isA5 ? 4.8 : 6, 'F');
-    }
-  } else {
-    doc.setFillColor(225, 6, 0);
-    doc.circle(marginX + 7.5, topY + 7.5, isA5 ? 4.8 : 6, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(isA5 ? 6 : 7.2);
-    doc.text('GUFO', marginX + 7.5, topY + 8.5, { align: 'center' });
-  }
-
-  const brandX = marginX + (isA5 ? 14.5 : 17.5);
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(isA5 ? 9.5 : 11);
-  doc.text('GUFO Rally', brandX, topY + (isA5 ? 6.2 : 7.2));
+  // Mascote GUFO + GUFO Rally na fonte da tela de entrada
+  const brandW = drawGufoBrand(doc, marginX + 2, topY + 1.2, isA5 ? 13 : 15);
+  const brandX = marginX + 2 + (isA5 ? 13 : 15) * cachedGufoEmblemAspect + 2;
 
   doc.setFontSize(isA5 ? 5.2 : 6.2);
   doc.setTextColor(251, 191, 36);
-  doc.text('ROTAS NA MEDIDA EXATA', brandX, topY + (isA5 ? 9.4 : 11.1));
+  doc.text('ROTAS NA MEDIDA EXATA', brandX, topY + (isA5 ? 10.6 : 12.6));
 
   doc.setFontSize(isA5 ? 6.4 : 7.4);
   doc.setTextColor(251, 191, 36);
@@ -655,6 +688,7 @@ export async function exportStageItineraryPdf(
 
 /** PDF Velocidade: tabela completa por categoria (formato Scorpus). */
 export async function exportStageResultsPdf(event: RallyEvent): Promise<void> {
+  await ensureGufoEmblemPng();
   const columns = deriveStageColumns(event);
   const confirmed = (event.teams || []).filter((t) => isTeamConfirmed(t));
   const standings = computeStageStandings(event, confirmed);
@@ -663,11 +697,18 @@ export async function exportStageResultsPdf(event: RallyEvent): Promise<void> {
   const pageH = 210;
   const marginX = 10;
   const usableW = pageW - marginX * 2;
-  let curY = 14;
+  const drawBrandBand = () => {
+    doc.setFillColor(16, 17, 22);
+    doc.rect(marginX, 8, usableW, 17, 'F');
+    drawGufoBrand(doc, marginX + 2, 9, 15);
+  };
+  drawBrandBand();
+  let curY = 32;
   const ensureSpace = (h: number) => {
     if (curY + h > pageH - 14) {
       doc.addPage();
-      curY = 14;
+      drawBrandBand();
+      curY = 32;
     }
   };
   doc.setFont('helvetica', 'bold');

@@ -3661,7 +3661,12 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         stageSections.length === 1 &&
         stageSections[0].blockKind === 'DESL' &&
         !stageTulipas.some((t) => t.stageSectionId === stageSections[0].id && t.stageControlKind !== 'service_park');
-      const ssCustomName = guidedSsNameRef.current.trim();
+      const ssCustomName =
+        guidedSsNameRef.current.trim() ||
+        (step.kind === 'flying_finish'
+          ? [...stageTulipas].reverse().find((t) => t.stageControlKind === 'ss_start')
+              ?.notes?.replace(/^LARGADA\s+/i, '').trim() || ''
+          : '');
       const secName =
         legKind === 'SS'
           ? ssCustomName || `SS${step.ssNumber}`
@@ -4477,25 +4482,23 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   return (
     <div className="flex flex-col h-full min-h-0 bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Cabeçalho Organizador */}
-      <div className="shrink-0 px-3 py-2 bg-[var(--bg-surface)] border-b border-[var(--border-color)]">
+      <div className="shrink-0 px-3 py-1.5 bg-[var(--bg-surface)] border-b border-[var(--border-color)]">
         <div className="mx-auto w-full max-w-7xl flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={onBack}
-              className="min-h-[40px] px-2.5 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)] flex items-center gap-1 whitespace-nowrap"
+              className="min-h-[34px] px-2.5 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)] flex items-center gap-1 whitespace-nowrap"
             >
               <ArrowLeft className="w-3.5 h-3.5" /> Voltar
             </button>
-            <div className="min-w-0">
+            <div className="min-w-0 flex items-baseline gap-2">
               <div
-                className={`text-[10px] font-black uppercase tracking-wider truncate ${
+                className={`text-[10px] font-black uppercase tracking-wider whitespace-nowrap ${
                   isVelocidadeMode ? 'text-rose-400' : 'text-amber-400'
                 }`}
               >
-                {isVelocidadeMode
-                  ? 'Modo Velocidade · Stage & Road Rally (CBA / FIA)'
-                  : 'Modo Regularidade · TSD Brasil (CBA)'}
+                {isVelocidadeMode ? 'Velocidade' : 'Regularidade'}
               </div>
               <div className="text-xs font-bold text-[var(--text-primary)] truncate">
                 {eventName}
@@ -4509,7 +4512,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                 type="button"
                 disabled={tulipas.length === 0}
                 onClick={toggleVerificationMode}
-                className={`min-h-[40px] px-3 rounded-xl text-xs font-extrabold flex items-center gap-1 whitespace-nowrap border transition ${
+                className={`min-h-[34px] px-3 rounded-xl text-xs font-extrabold flex items-center gap-1 whitespace-nowrap border transition ${
                   isVerifyingRoadbook
                     ? 'bg-amber-400 text-zinc-950 border-amber-300'
                     : 'bg-[var(--bg-elevated)] hover:border-emerald-400 text-emerald-300 border-emerald-500/40'
@@ -4541,14 +4544,14 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               type="button"
               disabled={saving}
               onClick={handleSave}
-              className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white flex items-center gap-1 whitespace-nowrap"
+              className="min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white flex items-center gap-1 whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" /> Salvar
             </button>
             <button
               type="button"
               onClick={() => onTestInCockpit(buildUpdatedEvent())}
-              className="min-h-[40px] px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-extrabold text-white flex items-center gap-1 whitespace-nowrap"
+              className="min-h-[34px] px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-extrabold text-white flex items-center gap-1 whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5" /> Testar
             </button>
@@ -4556,7 +4559,8 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         </div>
       </div>
 
-      {/* Tipo travado na criação do evento + guia rápido do criador de velocidade */}
+      {/* Selo do tipo (só regularidade; na velocidade o topo fica limpo) */}
+      {!isVelocidadeMode && (
       <div className="shrink-0 px-3 py-1.5 bg-[var(--bg-app)] border-b border-[var(--border-color)]">
         <div className="mx-auto w-full max-w-7xl flex flex-wrap items-center gap-2">
           <span
@@ -4586,6 +4590,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {savedToast && (
         <div className="shrink-0 bg-emerald-600/20 border-b border-emerald-500/40 px-3 py-1.5 text-xs font-bold text-emerald-300">
@@ -4596,7 +4601,8 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         </div>
       )}
 
-      {/* Abas Levantamento | Duplas */}
+      {/* Abas Levantamento | Duplas (só regularidade; velocidade: duplas no Fluxo da Prova) */}
+      {!isVelocidadeMode && (
       <div className="shrink-0 bg-[var(--bg-card)] border-b border-[var(--border-color)]">
         <div className="mx-auto w-full max-w-7xl grid grid-cols-2">
           <button
@@ -4624,8 +4630,9 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           </button>
         </div>
       </div>
+      )}
 
-      {activeSubTab === 'levantamento' ? (
+      {activeSubTab === 'levantamento' || isVelocidadeMode ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {/* Toggle Mobile: Mapa | Livro de Bordo */}
           <div className="md:hidden shrink-0 grid grid-cols-2 bg-[var(--bg-surface)] border-b border-[var(--border-color)]">
@@ -5278,11 +5285,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                 mobilePane === 'roadbook' ? 'flex' : 'hidden md:flex'
               }`}
             >
-              <div className="relative z-20 shrink-0 px-3 py-2 bg-[var(--bg-surface)] border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
+              <div className="relative z-20 shrink-0 px-2.5 py-1.5 bg-[var(--bg-surface)] border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-amber-300">
                   <BookOpen className="w-4 h-4" />
                   <span>
-                    {isVelocidadeMode ? 'Livro de Bordo · CBA / FIA' : 'Livro de Bordo & PCs'}
+                    {isVelocidadeMode ? 'Livro de Bordo' : 'Livro de Bordo & PCs'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1">
@@ -5427,31 +5434,25 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   sem a lista ser espremida pelos blocos fixos acima dela. */}
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain" data-roadbook-scroll>
               {isVelocidadeMode && guidedStep && (
-                <div className="shrink-0 mx-2.5 mt-2.5 rounded-2xl border border-amber-400/50 bg-amber-400/10 p-3">
-                  <div className="text-[10px] font-black uppercase tracking-wider text-amber-300">
-                    🏁 Montar roteiro por pontos
+                <div className="shrink-0 mx-2 mt-2 rounded-xl border border-amber-400/50 bg-amber-400/10 p-2">
+                  <div className="text-[13px] font-black text-[var(--text-primary)]" title={guidedStep.hint}>
+                    🏁 {guidedStep.title}
                   </div>
-                  <div className="mt-1 text-sm font-black text-[var(--text-primary)]">
-                    {guidedStep.title}
-                  </div>
-                  <div className="mt-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
-                    {guidedStep.hint}
-                  </div>
-                  {(guidedStep.kind === 'ss_start' || guidedStep.kind === 'flying_finish') && (
+                  {guidedStep.kind === 'ss_start' && (
                     <input
                       value={guidedSsName}
                       onChange={(e) => { setGuidedSsName(e.target.value); guidedSsNameRef.current = e.target.value; }}
                       placeholder={`Nome da especial SS${guidedStep.ssNumber} (ex.: SS Paludo)`}
-                      className="mt-2 w-full min-h-[38px] px-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-sm font-bold text-[var(--text-primary)]"
+                      className="mt-2 w-full min-h-[32px] px-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-sm font-bold text-[var(--text-primary)]"
                     />
                   )}
                   {!guidedStep.finished && (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
                       <button
                         type="button"
                         disabled={guidedBusy}
                         onClick={armGuidedStep}
-                        className="min-h-[38px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[11px] font-black uppercase text-zinc-950 disabled:opacity-50"
+                        className="min-h-[32px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[11px] font-black uppercase text-zinc-950 disabled:opacity-50"
                         title="Depois toque no mapa exatamente onde fica o ponto"
                       >
                         {guidedBusy ? 'Traçando rota…' : '📍 Colocar ponto no mapa'}
@@ -5461,7 +5462,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                           type="button"
                           disabled={guidedBusy}
                           onClick={handleParkStop}
-                          className="min-h-[38px] px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-[11px] font-black uppercase text-white disabled:opacity-50"
+                          className="min-h-[32px] px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-[11px] font-black uppercase text-white disabled:opacity-50"
                           title="Deslocamento até o Parque de Apoio entre voltas, sem fechar o roteiro"
                         >
                           🅿️ Parque de Apoio (volta)
@@ -5473,7 +5474,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                           type="button"
                           disabled={guidedBusy}
                           onClick={() => void handleRepeatStage(sec.id)}
-                          className="min-h-[38px] px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-[11px] font-black uppercase text-white disabled:opacity-50"
+                          className="min-h-[32px] px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-[11px] font-black uppercase text-white disabled:opacity-50"
                           title={`Nova passagem pela mesma pista ${sec.name} (mesma largada e chegada)`}
                         >
                           🔁 Repetir {sec.name}
@@ -5484,7 +5485,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                           type="button"
                           disabled={guidedBusy}
                           onClick={handleReturnToPark}
-                          className="min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[11px] font-black uppercase text-white disabled:opacity-50"
+                          className="min-h-[32px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[11px] font-black uppercase text-white disabled:opacity-50"
                           title="Cria o deslocamento de volta até o Parque de Apoio e fecha o roteiro"
                         >
                           🏁 Voltar ao Parque de Apoio
@@ -5496,11 +5497,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               )}
 
               {isVelocidadeMode && stageTulipas.length > 0 && (
-                <div className="shrink-0 mx-2.5 mt-2">
+                <div className="shrink-0 mx-2 mt-1.5">
                   <button
                     type="button"
                     onClick={() => void handleGuidedItineraryPdf()}
-                    className="w-full min-h-[38px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-black uppercase text-[var(--text-primary)]"
+                    className="w-full min-h-[32px] px-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-black uppercase text-[var(--text-primary)]"
                     title="Folha de itinerário pros competidores: km de especial/deslocamento/total, tempos e médias por bloco"
                   >
                     📄 Folha de Itinerário (PDF)
@@ -5509,23 +5510,20 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               )}
 
               {isVelocidadeMode && (
-                <div className="shrink-0 mx-2.5 mt-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3">
-                  <div className="text-[10px] font-black uppercase tracking-wider text-sky-300">
-                    🗓️ Etapa 2 · Montar Itinerário (ordem das voltas)
-                  </div>
-                  <div className="mt-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
-                    Adicione especiais já criadas e paradas na ordem da prova — ex.: SS1, SS2, SS3, Apoio, SS1, SS2, Apoio, SS3. Deslocamentos são calculados automaticamente.
+                <div className="shrink-0 mx-2 mt-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-sky-300" title="Adicione especiais e paradas na ordem da prova — ex.: SS1, SS2, Apoio, SS1, SS2. Deslocamentos calculados automaticamente.">
+                    🗓️ Itinerário (ordem das voltas)
                   </div>
                   {itinerarySequence.length === 0 && previousStages.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setItinerarySequence(seedSequenceFromBlocks(stageSections, stageTulipas))}
-                      className="mt-2 min-h-[34px] px-2.5 rounded-xl bg-sky-600/20 border border-sky-400/50 text-[11px] font-black uppercase text-sky-200"
+                      className="mt-2 min-h-[30px] px-2.5 rounded-xl bg-sky-600/20 border border-sky-400/50 text-[11px] font-black uppercase text-sky-200"
                     >
                       Começar com as especiais criadas
                     </button>
                   )}
-                  <div className="mt-2 space-y-1">
+                  <div className="mt-1.5 space-y-1">
                     {sequenceRows?.rows.map((row, idx) => (
                       <div key={row.item.id} className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] px-2 py-1.5">
                         <span className="font-mono text-[10px] font-black text-[var(--text-secondary)]">{idx + 1}.</span>
@@ -5542,7 +5540,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                       </div>
                     ))}
                     {itinerarySequence.length === 0 && (
-                      <div className="text-[11px] font-semibold text-[var(--text-secondary)]">Sequência vazia — crie as especiais no mapa (etapa 1) e adicione aqui.</div>
+                      <div className="text-[11px] font-semibold text-[var(--text-secondary)]">Sequência vazia.</div>
                     )}
                   </div>
                   {sequenceRows && itinerarySequence.length > 0 && (
@@ -5550,16 +5548,16 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                       PE {sequenceRows.peKm.toFixed(2)} km · Deslocamento {sequenceRows.liaisonKm.toFixed(2)} km · Total {sequenceRows.totalKm.toFixed(2)} km
                     </div>
                   )}
-                  <div className="mt-2 flex flex-wrap gap-1.5">
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {previousStages.map((sec) => (
                       <button key={sec.id} type="button" onClick={() => addSequenceItem('ss', sec.id, sec.name)}
-                        className="min-h-[34px] px-2.5 rounded-xl bg-red-600/20 border border-red-400/50 text-[11px] font-black uppercase text-red-200">
+                        className="min-h-[30px] px-2.5 rounded-xl bg-red-600/20 border border-red-400/50 text-[11px] font-black uppercase text-red-200">
                         + {sec.name}
                       </button>
                     ))}
                     {(['park', 'fuel', 'regroup', 'parc_ferme'] as StageItineraryItemKind[]).map((kind) => (
                       <button key={kind} type="button" onClick={() => addSequenceItem(kind)}
-                        className="min-h-[34px] px-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-black uppercase text-[var(--text-primary)]">
+                        className="min-h-[30px] px-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-black uppercase text-[var(--text-primary)]">
                         + {ITINERARY_ITEM_LABELS[kind]}
                       </button>
                     ))}

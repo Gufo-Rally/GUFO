@@ -48,7 +48,7 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
   const activeSection = sections.find((s) => s.id === activeSectionId) || sections[0];
 
   return (
-    <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-color)] px-2.5 py-2 space-y-2">
+    <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-color)] px-2 py-1.5 space-y-1.5">
       {/* Linha 1: Blocos sequenciais & Botões rápidos de novo bloco */}
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex flex-wrap items-center gap-1 min-w-0">
@@ -111,7 +111,7 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
 
       {/* Linha 2: Resumo do Cabeçalho Ativo + Botão Editar Cabeçalho + Controles FIA Rápidos */}
       {activeSection && (
-        <div className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] p-2.5 space-y-2 relative">
+        <div className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] p-2 space-y-1.5 relative">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <span
@@ -318,7 +318,7 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
           )}
 
           {/* Barra Rápida de Controles Oficiais CBA/FIA */}
-          <div className="relative z-10 pt-2 border-t border-[var(--border-color)] space-y-1.5">
+          <div className="relative z-10 pt-1.5 border-t border-[var(--border-color)] space-y-1">
             <div className="text-[9px] font-black uppercase tracking-wider text-[var(--text-secondary)]">
               Inserir Controle FIA
             </div>
@@ -380,7 +380,7 @@ export const StageSectionPanel: React.FC<StageSectionPanelProps> = ({
       ) : (
         <div className="rounded-xl bg-emerald-950/40 border border-emerald-500/35 px-2.5 py-1 flex items-center gap-1.5 text-[10px] font-bold text-emerald-300">
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          <span>Sequência CBA/FIA íntegra (DESL → CH · SS/PE → Chegada Lançada + STOP).</span>
+          <span>Sequência íntegra ✓</span>
         </div>
       )}
     </div>
