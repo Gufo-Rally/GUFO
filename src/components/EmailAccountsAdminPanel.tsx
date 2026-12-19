@@ -100,7 +100,7 @@ export const EmailAccountsAdminPanel: React.FC = () => {
 
   const handleCreate = async () => {
     const email = normalizeEmail(newEmail);
-    if (!email.includes('@')) {
+    if (!(email.includes('@') || /^\d{10,11}$/.test(email))) {
       setFeedback({ ok: false, msg: 'Informe um e-mail válido para criar a conta.' });
       return;
     }
@@ -262,7 +262,7 @@ export const EmailAccountsAdminPanel: React.FC = () => {
         </p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <input
-            type="email"
+            type="text"
             value={newEmail}
             onChange={(e) => setNewEmail(e.target.value)}
             placeholder="email@equipe.com.br"

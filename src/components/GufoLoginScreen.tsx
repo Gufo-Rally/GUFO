@@ -57,8 +57,8 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = normalizeEmail(email);
-    if (!cleaned || !cleaned.includes('@') || cleaned.length < 5) {
-      setErrorMsg('Informe um e-mail válido para entrar.');
+    if (!cleaned || !(cleaned.includes('@') || /^\d{10,11}$/.test(cleaned))) {
+      setErrorMsg('Informe seu telefone (DDD + número) ou e-mail.');
       return;
     }
     setErrorMsg(null);
@@ -99,21 +99,21 @@ export const GufoLoginScreen: React.FC<GufoLoginScreenProps> = ({
               htmlFor="gufo-login-email"
               className="block font-mono text-[11px] font-bold tracking-wider text-[var(--ps-muted)] uppercase"
             >
-              Seu E-mail de Acesso
+              Seu Telefone ou E-mail de Acesso
             </label>
             <div className="relative">
               <Mail className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--ps-muted)]" />
               <input
                 id="gufo-login-email"
-                type="email"
-                inputMode="email"
+                type="text"
+                inputMode="tel"
                 autoComplete="email"
                 value={email}
                 onChange={(e) => {
                   setEmail(e.target.value);
                   if (errorMsg) setErrorMsg(null);
                 }}
-                placeholder="piloto@equipe.com.br"
+                placeholder="54991076815"
                 className="min-h-[48px] w-full rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] pr-3.5 pl-10 text-sm font-semibold text-[var(--ps-text)] placeholder:text-[var(--ps-muted)] focus:border-[var(--ps-accent)] focus:outline-none"
               />
             </div>

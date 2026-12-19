@@ -480,8 +480,7 @@ export function normalizeLicenseEmail(
   raw: string | null | undefined
 ): string | null {
   if (typeof raw !== 'string') return null;
-  const normalized = raw.trim().toLowerCase();
-  return normalized ? normalized : null;
+  let normalized = raw.trim().toLowerCase(); if(!normalized.includes('@')){const d=normalized.replace(/\D/g,''); if(d.length>=10&&d.length<=13) normalized=d.startsWith('55')&&d.length>11?d.slice(2):d;} return normalized||null;
 }
 
 /** E-mail do competidor logado neste aparelho (null se ninguém logou). */

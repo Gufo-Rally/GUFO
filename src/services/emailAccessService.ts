@@ -441,8 +441,8 @@ export async function upsertEmailAccount(input: {
   ativo?: boolean;
 }): Promise<EmailAccountRecord> {
   const email = normalizeLicenseEmail(input.email);
-  if (!email || !email.includes('@')) {
-    throw new Error('Informe um e-mail válido.');
+  if (!email || !(email.includes('@') || /^\d{10,11}$/.test(email))) {
+    throw new Error('Informe telefone (DDD+número) ou e-mail válido.');
   }
   const body = {
     email,

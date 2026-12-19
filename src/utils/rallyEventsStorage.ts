@@ -42,13 +42,16 @@ export interface IdentifiedCrewContext {
 }
 
 export const SUPER_ADMIN_EMAIL = 'marlon@infoviasistemas.com.br';
+export const SUPER_ADMIN_PHONE = '54991076815';
 
 export function normalizeEmail(raw: string): string {
-  return raw.trim().toLowerCase();
+  const v = raw.trim().toLowerCase();
+  if (!v.includes('@')) { const d = v.replace(/\D/g, ''); if (d.length >= 10 && d.length <= 13) return d.startsWith('55') && d.length > 11 ? d.slice(2) : d; }
+  return v;
 }
 
 export function isSuperAdminEmail(email?: string | null): boolean {
-  return normalizeEmail(email || '') === SUPER_ADMIN_EMAIL;
+  const n = normalizeEmail(email || ''); return n === SUPER_ADMIN_EMAIL || n === SUPER_ADMIN_PHONE;
 }
 
 export function getSavedCompetitorEmail(): string {
